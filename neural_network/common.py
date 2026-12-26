@@ -1,6 +1,7 @@
 """Helpers shared by training, evaluation and the tests."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -30,7 +31,9 @@ def str2bool(value):
 
 
 def get_device():
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    """The GPU if there is one. MAXCUT_DEVICE=cpu overrides that."""
+    default = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    return torch.device(os.environ.get("MAXCUT_DEVICE", default))
 
 
 class Dataset(NamedTuple):

@@ -65,7 +65,8 @@ def training_loop(model, optimizer, train_data, val_data, config, run_dir, histo
     model.train()
     try:
         for _ in range(config["epochs"]):
-            for idx in torch.randperm(len(X), device=device).split(config["batch_size"]):
+            # Drawn on the CPU: score() cannot restore the random state of Apple GPUs.
+            for idx in torch.randperm(len(X)).to(device).split(config["batch_size"]):
                 optimizer.zero_grad()
                 with torch.amp.autocast(device.type, enabled=use_amp):
                     loss = model(X[idx], target_seq=targets[idx])
@@ -110,6 +111,8 @@ def measure_inference_speed(model, X, compile_model=False):
     def sync():
         if device.type == "cuda":
             torch.cuda.synchronize()
+        elif device.type == "mps":
+            torch.mps.synchronize()
 
     run(X[:1])
     sync()
@@ -141,7 +144,42 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def main():
+def train(config, data, run_dir):
+    """
+    Train one model and save weights.pth, config.json, metrics.json and history.png in run_dir.
+    data maps "train", "validation" and "test" to datasets. Returns the best model.
+    """
+    config = {**config, "data": {split: data[split].info for split in ("train", "validation", "test")}}
+    if config["hidden_dim"] is None:
+        config["hidden_dim"] = MODELS[config["model"]]
+    torch.manual_seed(config["seed"])
+    model = build_model(config).to(get_device())
+    optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
+    config["parameters"] = sum(p.numel() for p in model.parameters())
+    config["device"] = str(get_device())
+    write_json(run_dir / "config.json", config)
+    print(f"Run directory: {run_dir}")
+
+    val_data = data["validation"].head(config["val_graphs"])
+    history = []
+    start = time.perf_counter()
+    result = training_loop(model, optimizer, data["train"], val_data, config, run_dir, history)
+    result["train_seconds"] = time.perf_counter() - start
+
+    model.load_state_dict(torch.load(run_dir / "weights.pth", weights_only=True))
+    result["test"] = score(model, data["test"], polish=True)
+    result["inference_ms_per_graph"] = measure_inference_speed(model, data["test"].W[:200])
+    result["history"] = history
+    write_json(run_dir / "metrics.json", result)
+    plot_history(history, f"{model.name}, {config['graph_type']}, n={config['nbr_nodes']}", run_dir / "history.png")
+    print(f"Test cut ratio {result['test']['cut_ratio']:.5f}, "
+          f"after 1-flip {result['test']['cut_ratio_1_flip']:.5f}, "
+          f"{result['inference_ms_per_graph']:.2f} ms per graph")
+    print(f"Saved weights, config, metrics and plot to {run_dir}")
+    return model
+
+
+def make_parser():
     parser = argparse.ArgumentParser(description="Train a network for Max-Cut")
     parser.add_argument("--nbr_nodes", type=int, default=10, help="Number of nodes")
     parser.add_argument("--graph_type", default="projection_planting", help="Family to train on")
@@ -160,41 +198,14 @@ def main():
     parser.add_argument("--seed", type=int, default=0, help="Seed for weights and batch order")
     parser.add_argument("--data_dir", default="data")
     parser.add_argument("--out_dir", default="neural_network/experiments")
-    config = vars(parser.parse_args())
-    if config["hidden_dim"] is None:
-        config["hidden_dim"] = MODELS[config["model"]]
+    return parser
 
-    n = config["nbr_nodes"]
-    data = {split: load_dataset(config["data_dir"], split, config["graph_type"], n)
+
+def main():
+    config = vars(make_parser().parse_args())
+    data = {split: load_dataset(config["data_dir"], split, config["graph_type"], config["nbr_nodes"])
             for split in ("train", "validation", "test")}
-    config["data"] = {split: d.info for split, d in data.items()}
-
-    torch.manual_seed(config["seed"])
-    model = build_model(config).to(get_device())
-    optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
-    config["parameters"] = sum(p.numel() for p in model.parameters())
-    config["device"] = str(get_device())
-
-    run_dir = new_run_dir(config["out_dir"])
-    write_json(run_dir / "config.json", config)
-    print(f"Run directory: {run_dir}")
-
-    val_data = data["validation"].head(config["val_graphs"])
-    history = []
-    start = time.perf_counter()
-    result = training_loop(model, optimizer, data["train"], val_data, config, run_dir, history)
-    result["train_seconds"] = time.perf_counter() - start
-
-    model.load_state_dict(torch.load(run_dir / "weights.pth", weights_only=True))
-    result["test"] = score(model, data["test"], polish=True)
-    result["inference_ms_per_graph"] = measure_inference_speed(model, data["test"].W[:200])
-    result["history"] = history
-    write_json(run_dir / "metrics.json", result)
-    plot_history(history, f"{model.name}, {config['graph_type']}, n={n}", run_dir / "history.png")
-    print(f"Test cut ratio {result['test']['cut_ratio']:.5f}, "
-          f"after 1-flip {result['test']['cut_ratio_1_flip']:.5f}, "
-          f"{result['inference_ms_per_graph']:.2f} ms per graph")
-    print(f"Saved weights, config, metrics and plot to {run_dir}")
+    train(config, data, new_run_dir(config["out_dir"]))
 
 
 if __name__ == "__main__":

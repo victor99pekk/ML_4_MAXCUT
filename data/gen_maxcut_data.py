@@ -183,8 +183,10 @@ def make_dataset(options, out_file):
         collect(map(make, range(count)))
 
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out_file, W=W, solutions=np.stack(solutions), cuts=cuts, certified=certified,
+    part = out_file.with_suffix(".part.npz")  # so that an interrupted run leaves no broken file
+    np.savez(part, W=W, solutions=np.stack(solutions), cuts=cuts, certified=certified,
              info=json.dumps(options))
+    part.replace(out_file)
     pairs = count * n * (n - 1)
     print(f"edge weights: mean={W.sum(dtype=float) / pairs:.3f}, density={np.count_nonzero(W) / pairs:.2f}, "
           f"negative={np.count_nonzero(W < 0) / pairs:.2f}")

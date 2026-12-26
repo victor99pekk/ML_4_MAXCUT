@@ -50,6 +50,17 @@ evaluate:
 baselines:
 	uv run python $(ROOT_DIR)/data/baselines.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --split $(split) --seed $(seed) --workers $(workers) $(args)
 
+# Trains every model on both families at n = 20 and n = 140 with 3 seeds. Run it again to continue
+# after an interruption. A part of the grid: make experiments args="--sizes 20 --seeds 0"
+.PHONY: experiments
+experiments:
+	uv run python -u $(ROOT_DIR)/neural_network/run_experiments.py --workers $(workers) $(args)
+
+# Writes results/summary.md and results/summary.png
+.PHONY: summary
+summary:
+	uv run python $(ROOT_DIR)/neural_network/summarize.py $(args)
+
 .PHONY: test
 test:
 	uv run pytest
