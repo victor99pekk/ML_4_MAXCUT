@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--model", default="lstm", choices=sorted(MODELS))
     parser.add_argument("--nbr_nodes", type=int, default=10)
     parser.add_argument("--graph_type", help="Family to test on. Default: the one the run was trained on")
+    parser.add_argument("--test_nodes", type=int, help="gnn: graph size to test on. Default: the training size")
+    parser.add_argument("--tries", type=int, default=1, help="gnn: random tries per graph")
     parser.add_argument("--split", default="test", choices=["train", "validation", "test"])
     parser.add_argument("--compile_model", type=str2bool, default=False, help="Time inference with torch.compile")
     parser.add_argument("--data_dir", default="data")
@@ -47,11 +49,14 @@ def main():
     run_dir = Path(args.run) if args.run else find_latest_run(args.out_dir, args.model, args.nbr_nodes)
     model, config = load_run(run_dir)
     graph_type = args.graph_type or config["graph_type"]
-    data = load_dataset(args.data_dir, args.split, graph_type, config["nbr_nodes"])
-    result = score(model, data)
+    test_nodes = args.test_nodes or config["nbr_nodes"]
+    if config["model"] != "gnn" and (test_nodes != config["nbr_nodes"] or args.tries > 1):
+        parser.error("--test_nodes and --tries need a gnn: the other models handle one size and are deterministic")
+    data = load_dataset(args.data_dir, args.split, graph_type, test_nodes)
+    result = score(model, data, tries=args.tries, polish=True)
     result["inference_ms_per_graph"] = measure_inference_speed(model, data.W[:200], args.compile_model)
     print(f"Run: {run_dir} ({config['model']}, n={config['nbr_nodes']}, "
-          f"trained on {config['graph_type']}), tested on: {graph_type} {args.split}")
+          f"trained on {config['graph_type']}), tested on: {graph_type} {args.split}, n={test_nodes}")
     print(json.dumps(result, indent=2))
 
 

@@ -1,16 +1,22 @@
 """Helpers shared by training, evaluation and the tests."""
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import torch
 
+from models.Gnn import GraphNetwork
 from models.PointerNet import PointerNetwork
 from models.TransformerPointer import TransformerNetwork
 
-MODELS = {"lstm": PointerNetwork, "transformer": TransformerNetwork}
+sys.path.append(str(Path(__file__).resolve().parents[1] / "data"))
+from solvers import cut_value, one_flip  # noqa: E402
+
+# Default hidden_dim per model. Each gives about 1.1 million parameters at n = 140.
+MODELS = {"lstm": 256, "transformer": 104, "gnn": 96}
 
 
 def str2bool(value):
@@ -44,37 +50,13 @@ def load_dataset(data_dir, split, graph_type, n):
         return Dataset(f["W"], f["solutions"], f["cuts"], f["certified"], json.loads(str(f["info"])))
 
 
-def build_target_sequences(Y, n):
-    """Node indices of set 1 in ascending order, then EOS (= n), padded with -100."""
-    seqs = []
-    for sol in Y:
-        chosen = [i for i, v in enumerate(sol) if v == 1]
-        seqs.append(chosen + [n] + [-100] * (n - len(chosen)))
-    return seqs
-
-
-def sequences_to_masks(sequences, n, device):
-    """List[List[int]] -> (batch, n) mask in {0,1} for nodes before EOS."""
-    batch = len(sequences)
-    m = torch.zeros(batch, n, device=device)
-    for i, seq in enumerate(sequences):
-        eos_pos = seq.index(n) if n in seq else len(seq)
-        if eos_pos > 0:
-            m[i, torch.tensor(seq[:eos_pos], device=device, dtype=torch.long)] = 1.0
-    return m
-
-
-def cut_value_batch(adj: torch.Tensor, m: torch.Tensor):
-    """
-    adj: (b, n, n), m: (b, n) in {0,1}
-    Returns: (b,) cut values
-    """
-    # cut = m^T A (1-m)
-    one_minus = 1.0 - m
-    # (b, n) @ (b, n, n) -> (b, n)
-    left = torch.bmm(m.unsqueeze(1), adj).squeeze(1)            # (b, n)
-    val = (left * one_minus).sum(dim=1)                         # (b,)
-    return val
+def build_target_sequences(Y):
+    """(N, n) labels in {0,1} -> (N, n+1): indices of set 1 ascending, then n as end token, then -100."""
+    N, n = Y.shape
+    ends = np.full((N, 1), n)
+    seqs = np.sort(np.hstack([np.where(Y == 1, np.arange(n), n), ends]), axis=1)
+    after_end = np.hstack([np.zeros((N, 1), bool), seqs[:, :-1] == n])
+    return np.where(after_end, -100, seqs)
 
 
 def partition_accuracy_batch(pred: torch.Tensor, solutions: torch.Tensor):
@@ -88,40 +70,58 @@ def partition_accuracy_batch(pred: torch.Tensor, solutions: torch.Tensor):
 
 
 @torch.no_grad()
-def score(model, data, batch_size=256):
+def score(model, data, tries=1, polish=False, batch_size=256):
     """
-    Decode every graph and compare it with the stored solutions.
-    cut_ratio is the summed cut divided by the summed stored cut. That is cut / optimal only
-    if certified is 1.0; otherwise the stored cuts are the best known and can be beaten.
+    Partition every graph `tries` times and compare with the stored solutions. Only the GNN
+    gives different partitions in different tries.
+
+    cut_ratio is the summed cut divided by the summed stored cut, for an average try. It is
+    cut / optimal only if certified is 1.0; otherwise the stored cuts are the best known and
+    can be beaten. cut_ratio_best uses the best try on each graph. The _1_flip versions first
+    improve every partition with 1-flip local search (polish=True).
+    one_sided is the share of partitions with all nodes on the same side: a collapsed model.
     """
     was_training = model.training
     model.eval()
     device = next(model.parameters()).device
-    n = data.W.shape[1]
-    total_cut, total_acc = 0.0, 0.0
-    for start in range(0, len(data.W), batch_size):
-        adj = torch.as_tensor(data.W[start:start + batch_size], device=device)
-        solutions = torch.as_tensor(data.solutions[start:start + batch_size], device=device)
-        pred = sequences_to_masks(model(adj), n, device)
-        total_cut += cut_value_batch(adj, pred).sum().item()
-        total_acc += partition_accuracy_batch(pred, solutions).sum().item()
+    count = len(data.W)
+    partitions, accuracy = [], 0.0
+    with torch.random.fork_rng():  # same tries on every call, and training randomness is untouched
+        torch.manual_seed(0)
+        for start in range(0, count, batch_size):
+            adj = torch.as_tensor(data.W[start:start + batch_size], device=device)
+            solutions = torch.as_tensor(data.solutions[start:start + batch_size], device=device)
+            batch = torch.stack([model(adj) for _ in range(tries)], dim=1)  # (b, tries, n)
+            accuracy += sum(partition_accuracy_batch(p, solutions).sum().item() for p in batch.unbind(1))
+            partitions.append(batch.cpu().numpy())
     model.train(was_training)
-    return {
-        "cut_ratio": total_cut / float(data.cuts.sum()),
-        "partition_accuracy": total_acc / len(data.W),
-        "graphs": len(data.W),
+
+    S = 2.0 * np.concatenate(partitions) - 1
+    W = data.W.astype(float)
+    total = data.cuts.sum()
+
+    def ratios(suffix, cuts):
+        result = {f"cut_ratio{suffix}": float(cuts.mean(axis=1).sum() / total)}
+        if tries > 1:
+            result[f"cut_ratio{suffix}_best"] = float(cuts.max(axis=1).sum() / total)
+        return result
+
+    result = ratios("", np.stack([cut_value(w, s) for w, s in zip(W, S)]))
+    if polish:
+        result |= ratios("_1_flip", np.stack([one_flip(w, s)[1] for w, s in zip(W, S)]))
+    return result | {
+        "tries": tries,
+        "partition_accuracy": accuracy / (count * tries),
+        "one_sided": float((np.abs(S.sum(axis=2)) == S.shape[2]).mean()),
+        "graphs": count,
         "certified": float(data.certified.mean()),
     }
 
 
 def build_model(config):
-    if config["graph_encoding"]:
-        # The current models build the GAT layer but never call it, so a run with
-        # graph_encoding=True would be reported as GAT while being the plain model.
-        raise NotImplementedError("graph_encoding=True is not wired into the models yet")
-    return MODELS[config["model"]](
-        input_dim=config["nbr_nodes"],
-        embedding_dim=config["embedding_dim"],
-        hidden_dim=config["hidden_dim"],
-        graph_encoding=False,
-    )
+    if config["model"] == "gnn":
+        if config["graph_encoding"]:
+            raise ValueError("graph_encoding is an option of the lstm and transformer models")
+        return GraphNetwork(config["hidden_dim"])
+    network = {"lstm": PointerNetwork, "transformer": TransformerNetwork}[config["model"]]
+    return network(config["nbr_nodes"], config["hidden_dim"], config["graph_encoding"])
