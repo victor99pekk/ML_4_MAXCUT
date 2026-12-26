@@ -2,19 +2,13 @@ import numpy as np
 import pytest
 
 from gen_maxcut_data import gen_fs, gen_karloff, make_dataset, make_graph
+from helpers import brute_force
 from solvers import best_known_cut, cut_value, exact_max_cut, multistart_1flip
 
 
 def options(graph_type, n, **changes):
     return {"nbr_nodes": n, "graph_type": graph_type, "data_type": "debug", "seed": 0, "nbr_graphs": 6,
-            "nbr_planted": 4, "dim": 3, "starts": 50, "exact_seconds": 0.0, "workers": 1, **changes}
-
-
-def brute_force(W):
-    n = len(W)
-    codes = np.arange(1 << (n - 1))[:, None]
-    S = np.hstack([np.ones((len(codes), 1)), 1 - 2.0 * ((codes >> np.arange(n - 1)) & 1)])
-    return cut_value(W, S).max()
+            "nbr_planted": 4, "dim": 3, "starts": 5, "steps": 100, "exact_seconds": 0.0, "workers": 1, **changes}
 
 
 @pytest.mark.parametrize("graph_type, changes", [

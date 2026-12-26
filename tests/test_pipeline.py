@@ -1,7 +1,4 @@
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,17 +6,10 @@ import torch
 
 from common import Dataset, load_dataset, score
 from evaluate_model import find_latest_run, load_run
+from helpers import run_script
 from train_network import measure_inference_speed, training_loop
 
-ROOT = Path(__file__).resolve().parents[1]
 N = 6
-
-
-def run_script(script, cwd, **options):
-    args = [str(a) for k, v in options.items() for a in (f"--{k}", v)]
-    done = subprocess.run([sys.executable, ROOT / script, *args], cwd=cwd, capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
-    return done.stdout
 
 
 @pytest.fixture(scope="module")

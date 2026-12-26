@@ -11,7 +11,7 @@ Families
     random_dense         complete graphs with uniform [0, 1] weights
 
 The first three have a proven optimum. The other two are labelled with the best cut found
-by local search, or by an exact solver when --exact_seconds is set.
+by tabu search, or by an exact solver when --exact_seconds is set.
 """
 import argparse
 import itertools
@@ -49,8 +49,8 @@ def gen_projection_planting(n, rng, nbr_planted):
     Dropping the diagonal and rescaling do not change that.
 
     With one planted partition, W is almost 0 inside a side and 1 across, so a single row
-    gives the answer. With n/2 partitions and n = 140, 10,000 local searches do not find one;
-    small graphs (n <= 40) stay easy.
+    gives the answer. With n/2 partitions, tabu search still finds one at n = 70 but not at
+    n = 140. With 0.3n partitions it finds one at n = 140 too.
     """
     if not 1 <= nbr_planted < n:
         raise ValueError(f"need 1 <= nbr_planted < nbr_nodes, got {nbr_planted} and {n}")
@@ -149,7 +149,7 @@ def make_graph(index, options):
     exact_W = W.astype(float)
     certified = True
     if solutions is None:
-        best, certified = best_known_cut(exact_W, rng, options["starts"], options["exact_seconds"])
+        best, certified = best_known_cut(exact_W, rng, options["starts"], options["steps"], options["exact_seconds"])
         solutions = best[None]
     # x and -x are the same cut. Put node 0 in set 1, then sort, so that the training target
     # (the first solution) depends only on the graph.
@@ -204,7 +204,8 @@ def main():
     parser.add_argument("--nbr_planted", type=int,
                         help="projection_planting: number of planted partitions (default nbr_nodes / 2)")
     parser.add_argument("--dim", type=int, default=3, help="fs: dimension of the sphere")
-    parser.add_argument("--starts", type=int, default=1000, help="fs, random_dense: local searches per graph")
+    parser.add_argument("--starts", type=int, default=20, help="fs, random_dense: tabu searches per graph")
+    parser.add_argument("--steps", type=int, default=2000, help="fs, random_dense: steps per tabu search")
     parser.add_argument("--exact_seconds", type=float, default=0.0,
                         help="fs, random_dense: time limit per graph for the exact solver (0 = skip it)")
     parser.add_argument("--workers", type=int, default=1, help="Parallel processes")
