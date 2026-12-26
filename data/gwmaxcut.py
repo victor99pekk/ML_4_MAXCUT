@@ -6,7 +6,7 @@ Usage (Python):
     import numpy as np
     from gwmaxcut import solve, cut_value
 
-    # W: symmetric (n x n) numpy array, nonnegative, diag=0
+    # W: symmetric (n x n) numpy array, diag=0
     s = np.random.default_rng(0)
     n = 20
     W = (s.random((n, n)) < 0.3).astype(float)
@@ -21,6 +21,8 @@ Usage (Python):
 CLI (CSV in/out):
     python -m gwmaxcut --in path/to/adjacency.csv --trials 512 --out partition.txt
 
+Weights may be negative, but the 0.878 guarantee holds only when all weights are nonnegative.
+
 Dependencies:
     - numpy
     - cvxpy  (and a solver backend such as SCS (default), or MOSEK if licensed)
@@ -28,20 +30,19 @@ Dependencies:
 
 from __future__ import annotations
 import argparse
-import math
 from typing import Optional, Tuple, Dict, Any
 
 import numpy as np
 import cvxpy as cp
 
-from solvers import cut_value
+from solvers import cut_value, one_flip
 
 
 __all__ = [
     "solve",
-    "cut_value",
+    "solve_sdp",
     "round_vectors",
-    "local_search_1flip",
+    "cut_value",
 ]
 
 
@@ -53,58 +54,39 @@ def _symmetrize_clean(W: np.ndarray) -> np.ndarray:
     return W
 
 
-# -------------------------- rounding --------------------------
-def round_vectors(V: np.ndarray, trials: int = 256, seed: Optional[int] = None) -> Tuple[np.ndarray, np.ndarray]:
+# -------------------------- SDP --------------------------
+def solve_sdp(W: np.ndarray, solver: str = "SCS", eps: float = 1e-5, verbose: bool = False) -> Tuple[np.ndarray, float]:
     """
-    Random hyperplane rounding on rows of V (node vectors).
-
-    Args:
-        V: shape (n, d) matrix whose rows are node vectors v_i
-        trials: number of random hyperplanes
-        seed: RNG seed
+    Solve the Goemans-Williamson SDP: maximise sum_{i<j} W_ij (1 - v_i . v_j) / 2 over unit vectors.
 
     Returns:
-        (best_labels, all_values) where best_labels are ±1, and all_values are the
-        cut-values obtained for each hyperplane (requires W to compute, so caller
-        typically recomputes the value; this function returns only labels per trial).
+        V: (n x n), row i is the vector v_i
+        upper_bound: no cut can exceed this value, even if the solver stopped early
     """
-    n, d = V.shape
-    rng = np.random.default_rng(seed)
-    labels_list = []
-    for _ in range(trials):
-        g = rng.normal(size=d)
-        y = V @ g
-        s = np.where(y >= 0, 1, -1).astype(np.int64)
-        labels_list.append(s)
-    return np.stack(labels_list, axis=0), None  # keep API stable
+    W = _symmetrize_clean(W)
+    n = W.shape[0]
+    scale = np.abs(W).max() or 1.0  # the solver's tolerance is absolute, so solve for weights in [-1, 1]
+    X = cp.Variable((n, n), PSD=True)
+    prob = cp.Problem(cp.Minimize(cp.sum(cp.multiply(W / scale, X))), [cp.diag(X) == 1])
+    prob.solve(solver=solver, verbose=verbose, **({"eps": eps} if solver.upper() == "SCS" else {}))
+    if X.value is None:
+        raise RuntimeError("SDP did not return a solution. Try another solver or relax tolerances.")
+
+    eigvals, eigvecs = np.linalg.eigh(0.5 * (X.value + X.value.T))
+    V = eigvecs * np.sqrt(np.clip(eigvals, 0.0, None))
+    V /= np.linalg.norm(V, axis=1, keepdims=True)
+
+    # Weak duality: for every vector d, each cut is at most
+    # sum(W)/4 + sum(d) + n * lambda_max(-W/4 - diag(d)). This d is optimal when V is.
+    d = -0.25 * np.sum(W * (V @ V.T), axis=1)
+    upper_bound = 0.25 * W.sum() + d.sum() + n * np.linalg.eigvalsh(-0.25 * W - np.diag(d))[-1]
+    return V, float(upper_bound)
 
 
-# -------------------------- local search --------------------------
-def local_search_1flip(W: np.ndarray, s: np.ndarray, max_passes: int = 3) -> np.ndarray:
-        """
-        Simple 1-flip hill-climb to polish a partition.
-        Flips any vertex whose flip improves the cut; repeats up to max_passes passes.
-
-        Returns the (possibly) improved labels.
-        """
-        W = _symmetrize_clean(W)
-        s = np.asarray(s, dtype=int).copy()
-        n = W.shape[0]
-
-        for _ in range(max_passes):
-            improved = False
-            Ws = W @ s
-            for i in range(n):
-                # Correct gain formula: Δ = s_i * (W s)_i
-                delta = s[i] * Ws[i]
-                if delta > 1e-12:  # improvement
-                    s[i] = -s[i]
-                    # Update Ws incrementally: Ws_new = W @ s (simple but clear)
-                    Ws = W @ s
-                    improved = True
-            if not improved:
-                break
-        return s
+# -------------------------- rounding --------------------------
+def round_vectors(V: np.ndarray, trials: int, rng: np.random.Generator) -> np.ndarray:
+    """Cut the rows of V with `trials` random hyperplanes. Returns ±1 labels (trials x n)."""
+    return np.where(rng.normal(size=(trials, V.shape[1])) @ V.T >= 0, 1, -1)
 
 
 # -------------------------- main solver --------------------------
@@ -121,11 +103,11 @@ def solve(
     Goemans–Williamson Max-Cut via SDP + random hyperplane rounding.
 
     Args:
-        W: (n x n) symmetric nonnegative weights, diagonal 0
+        W: (n x n) symmetric weights, diagonal 0
         trials: number of random hyperplanes
         solver: "SCS" (default) or e.g. "MOSEK" if installed
         seed: RNG seed
-        polish: if True, run a 1-flip local search after rounding
+        polish: if True, run 1-flip local search on every rounded partition
         solver_eps: tolerance for SCS
         verbose: pass to cvxpy solver
 
@@ -133,61 +115,15 @@ def solve(
         dict with keys:
             - labels: ±1 int array (best found)
             - value: cut value achieved by labels
-            - sdp_ub: SDP objective value (upper bound on optimal cut)
-            - X: SDP matrix solution (n x n)
-            - V: factor such that X ≈ V V^T (n x d)
-            - info: misc info
+            - sdp_ub: upper bound on the optimal cut
+            - V: SDP solution, row i is the unit vector of node i
     """
     W = _symmetrize_clean(W)
-    if (W < -1e-12).any():
-        raise ValueError("GW assumes nonnegative weights. Transform/shift if you have negatives.")
-
-    n = W.shape[0]
-
-    # --- SDP ---
-    X = cp.Variable((n, n), PSD=True)
-    constraints = [cp.diag(X) == 1]
-    objective = (1/4) * cp.sum(cp.multiply(W, (np.ones((n, n)) - X)))
-    prob = cp.Problem(cp.Maximize(objective), constraints)
-
-    if solver.upper() == "SCS":
-        prob.solve(solver=cp.SCS, verbose=verbose, eps=solver_eps)
-    else:
-        prob.solve(solver=solver, verbose=verbose)
-
-    if X.value is None:
-        raise RuntimeError("SDP did not return a solution. Try another solver or relax tolerances.")
-
-    X_opt = X.value
-    sdp_ub = prob.value
-
-    # --- Factor X = V V^T (eigendecomposition) ---
-    X_sym = 0.5 * (X_opt + X_opt.T)
-    eigvals, eigvecs = np.linalg.eigh(X_sym)
-    eigvals = np.clip(eigvals, 0.0, None)
-    V = eigvecs * np.sqrt(eigvals)  # n x n; row i is v_i in this basis
-
-    # --- Rounding ---
-    label_trials, _ = round_vectors(V, trials=trials, seed=seed)
-
-    best_val = -math.inf
-    best_s = None
-    for s in label_trials:
-        if polish:
-            s = local_search_1flip(W, s, max_passes=3)
-        val = cut_value(W, s)
-        if val > best_val:
-            best_val = val
-            best_s = s
-
-    info = {
-        "trials": trials,
-        "solver": solver,
-        "seed": seed,
-        "polish": polish,
-        "solver_eps": solver_eps,
-    }
-    return {"labels": best_s, "value": best_val, "sdp_ub": sdp_ub, "X": X_opt, "V": V, "info": info}
+    V, upper_bound = solve_sdp(W, solver, solver_eps, verbose)
+    labels = round_vectors(V, trials, np.random.default_rng(seed))
+    labels, cuts = one_flip(W, labels) if polish else (labels, cut_value(W, labels))
+    best = cuts.argmax()
+    return {"labels": labels[best], "value": float(cuts[best]), "sdp_ub": upper_bound, "V": V}
 
 
 # -------------------------- CLI --------------------------
