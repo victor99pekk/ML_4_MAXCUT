@@ -22,16 +22,30 @@ make test
 
 | Family | Label | Use |
 |---|---|---|
-| `projection_planting` | proven, planted | main benchmark: n/2 planted partitions make it hard for GW and local search from about n = 70 |
+| `projection_planting` | proven, planted | main benchmark, at n = 140: no baseline below solves it. At n = 70 tabu search does |
 | `karloff` | proven, n >= 20 | test only: hard for a single GW rounding, easy for local search |
-| `random_dense` | best known | ordinary dense graphs |
+| `random_dense` | best known | ordinary dense graphs, easy for tabu search |
 | `fs` | best known, or exact with `args="--exact_seconds 20"` | the SDP bound is far above the true cut |
 | `bqp_planting` | proven, planted | sanity check: one row reveals the answer |
+
+### Baselines
+`make baselines graph_type=projection_planting nbr_nodes=140 workers=4` scores classical methods on the generated test split. The table shows the best cut found on each graph divided by the stored cut (100 graphs per family, n = 140). The random, 1-flip and Goemans-Williamson (GW) columns use 1,000 tries per graph, and tabu search uses 20 starts of 10,000 steps.
+
+| Family | Random | One row | 1-flip | GW | GW + 1-flip | Tabu |
+|---|---|---|---|---|---|---|
+| `projection_planting` | 0.590 | 0.483 | 0.958 | 0.862 | 0.958 | 0.965 |
+| `karloff` | 0.731 | 0.746 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `random_dense` | 0.950 | 0.941 | 0.9996 | 0.997 | 0.9999 | 1.000 |
+| `fs` | 0.618 | 0.611 | 1.000 | 0.9999 | 1.000 | 1.000 |
+| `bqp_planting` | 0.289 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+"One row" splits the nodes by their weight to node 0 only, so a value near 1 means that the family leaks its answer. The labels of `random_dense` and `fs` come from tabu search, so 1.000 there means "best known", not optimal. Averages per try, the share of solved graphs and times are in [results/baselines](results/baselines/).
 
 Each training run saves its best weights, settings, metrics and a plot in `neural_network/experiments/nbr_<i>/`.
 
 ### Other links in repo
 `(i)`     [data generation](data/gen_maxcut_data.py)\
 `(ii)`    [Neural models](neural_network/models/)\
-`(iii)`   [training of networks](neural_network/train_network.py)\
-`(iv)`   [sources](pdfs/)
+`(iii)`   [baselines](data/baselines.py)\
+`(iv)`   [training of networks](neural_network/train_network.py)\
+`(v)`   [sources](pdfs/)

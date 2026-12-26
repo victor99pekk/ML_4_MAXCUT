@@ -41,6 +41,12 @@ train:
 evaluate:
 	uv run python $(ROOT_DIR)/neural_network/evaluate_model.py --nbr_nodes $(nbr_nodes) --model $(model) --split $(split) --compile_model $(compile_model) $(args)
 
+# Scores random, one-row, 1-flip, tabu and Goemans-Williamson on a generated dataset.
+# make baselines graph_type=karloff nbr_nodes=70 workers=4 args="--nbr_graphs 100"
+.PHONY: baselines
+baselines:
+	uv run python $(ROOT_DIR)/data/baselines.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --split $(split) --seed $(seed) --workers $(workers) $(args)
+
 .PHONY: test
 test:
 	uv run pytest
