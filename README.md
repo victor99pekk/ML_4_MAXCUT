@@ -18,6 +18,16 @@ make train model=transformer nbr_nodes=10 epochs=5
 make evaluate model=transformer nbr_nodes=10
 make test
 ```
+`graph_type` is one of the following. `make gen_data` stores whether each label is a proven optimum.
+
+| Family | Label | Use |
+|---|---|---|
+| `projection_planting` | proven, planted | main benchmark: 0.4 n planted partitions make it hard for GW and local search |
+| `karloff` | proven, n >= 20 | test only: hard for a single GW rounding, easy for local search |
+| `random_dense` | best known | ordinary dense graphs |
+| `fs` | best known, or exact with `args="--exact_seconds 20"` | the SDP bound is far above the true cut |
+| `bqp_planting` | proven, planted | sanity check: one row reveals the answer |
+
 Each training run saves its best weights, settings, metrics and a plot in `neural_network/experiments/nbr_<i>/`.
 
 ### Other links in repo

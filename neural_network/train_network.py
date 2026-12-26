@@ -30,10 +30,9 @@ def training_loop(model, optimizer, train_data, val_data, config, run_dir, histo
     device = next(model.parameters()).device
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
-    X_train, Y_train, _ = train_data
-    n, batch_size = X_train.shape[1], config["batch_size"]
-    X = torch.as_tensor(X_train, device=device)
-    targets = torch.tensor(build_target_sequences(Y_train, n), device=device)
+    n, batch_size = train_data.W.shape[1], config["batch_size"]
+    X = torch.as_tensor(train_data.W, device=device)
+    targets = torch.tensor(build_target_sequences(train_data.solutions[:, 0], n), device=device)
     best = float("-inf")
     samples_seen, since_eval, loss_sum = 0, 0, 0.0
 
@@ -41,14 +40,14 @@ def training_loop(model, optimizer, train_data, val_data, config, run_dir, histo
         nonlocal best, since_eval, loss_sum
         entry = {"samples_seen": samples_seen,
                  "train_loss": loss_sum / since_eval if since_eval else None,
-                 **score(model, *val_data)}
+                 **score(model, val_data)}
         history.append(entry)
         if entry["cut_ratio"] > best:
             best = entry["cut_ratio"]
             torch.save(model.state_dict(), run_dir / "weights.pth")
         since_eval, loss_sum = 0, 0.0
         print(f"samples {samples_seen}: train loss {entry['train_loss']}, "
-              f"val cut/optimal {entry['cut_ratio']:.5f}, "
+              f"val cut ratio {entry['cut_ratio']:.5f}, "
               f"val partition accuracy {entry['partition_accuracy']:.5f}")
 
     completed = False
@@ -108,7 +107,7 @@ def plot_history(history, title, path):
     fig, (ax_loss, ax_cut) = plt.subplots(1, 2, figsize=(11, 4))
     ax_loss.plot(samples, [h["train_loss"] for h in history])
     ax_loss.set(xlabel="Training samples seen", ylabel="Training loss")
-    ax_cut.plot(samples, [h["cut_ratio"] for h in history], label="cut / optimal")
+    ax_cut.plot(samples, [h["cut_ratio"] for h in history], label="cut ratio")
     ax_cut.plot(samples, [h["partition_accuracy"] for h in history], label="partition accuracy")
     ax_cut.set(xlabel="Training samples seen", ylabel="Validation score")
     ax_cut.legend()
@@ -125,6 +124,7 @@ def write_json(path, data):
 def main():
     parser = argparse.ArgumentParser(description="Train a network for Max-Cut")
     parser.add_argument("--nbr_nodes", type=int, default=10, help="Number of nodes")
+    parser.add_argument("--graph_type", default="projection_planting", help="Family to train on")
     parser.add_argument("--model", default="lstm", choices=sorted(MODELS), help="Model type to use")
     parser.add_argument("--graph_encoding", type=str2bool, default=False, help="Use graph encoding (GAT)")
     parser.add_argument("--learning_rate", type=float, default=0.001)
@@ -140,11 +140,9 @@ def main():
     config = vars(parser.parse_args())
 
     n = config["nbr_nodes"]
-    data = {split: load_dataset(Path(config["data_dir"]) / split / f"{split}_n={n}.csv")
+    data = {split: load_dataset(config["data_dir"], split, config["graph_type"], n)
             for split in ("train", "validation", "test")}
-    for split, (X, _, _) in data.items():
-        if X.shape[1] != n:
-            raise ValueError(f"{split} graphs have {X.shape[1]} nodes, expected {n}")
+    config["data"] = {split: d.info for split, d in data.items()}
 
     torch.manual_seed(config["seed"])
     model = build_model(config).to(get_device())
@@ -156,19 +154,19 @@ def main():
     write_json(run_dir / "config.json", config)
     print(f"Run directory: {run_dir}")
 
-    val_data = tuple(a[:config["val_graphs"]] for a in data["validation"])
+    val_data = data["validation"].head(config["val_graphs"])
     history = []
     start = time.perf_counter()
     result = training_loop(model, optimizer, data["train"], val_data, config, run_dir, history)
     result["train_seconds"] = time.perf_counter() - start
 
     model.load_state_dict(torch.load(run_dir / "weights.pth", weights_only=True))
-    result["test"] = score(model, *data["test"])
-    result["inference_ms_per_graph"] = measure_inference_speed(model, data["test"][0][:200])
+    result["test"] = score(model, data["test"])
+    result["inference_ms_per_graph"] = measure_inference_speed(model, data["test"].W[:200])
     result["history"] = history
     write_json(run_dir / "metrics.json", result)
-    plot_history(history, f"{model.name}, n={n}", run_dir / "history.png")
-    print(f"Test cut/optimal {result['test']['cut_ratio']:.5f}, "
+    plot_history(history, f"{model.name}, {config['graph_type']}, n={n}", run_dir / "history.png")
+    print(f"Test cut ratio {result['test']['cut_ratio']:.5f}, "
           f"partition accuracy {result['test']['partition_accuracy']:.5f}, "
           f"{result['inference_ms_per_graph']:.2f} ms per graph")
     print(f"Saved weights, config, metrics and plot to {run_dir}")

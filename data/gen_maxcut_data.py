@@ -1,267 +1,223 @@
-import os
-import random
-import time
-import numpy as np
-from pathlib import Path
+"""
+Generate Max-Cut datasets.
+
+Families
+    projection_planting  signed dense graphs with several planted optimal partitions
+    bqp_planting         planted, but one hub row reveals the answer: a sanity check only
+    karloff              known optimum where a single GW rounding averages 0.88-0.91 of it.
+                         Every graph of one size comes from the same base graph, so use
+                         this family for testing, not for training
+    fs                   Feige-Schechtman graphs: the SDP bound is far above the true cut
+    random_dense         complete graphs with uniform [0, 1] weights
+
+The first three have a proven optimum. The other two are labelled with the best cut found
+by local search, or by an exact solver when --exact_seconds is set.
+"""
 import argparse
-from gwmaxcut import solve, cut_value
+import itertools
+import json
+import math
+import time
+from functools import partial
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+
+from solvers import best_known_cut, cut_value
+
+SPLITS = ["train", "validation", "test", "debug"]
+GW_WORST_ANGLE = 133.56  # degrees between SDP vectors where GW's 0.878 ratio is attained
 
 
-
-def validate(W_flat, labels01, claimed_cut):
-    n = int(len(W_flat)**0.5)
-    W = np.array(W_flat, float).reshape(n, n)
-    W = 0.5*(W+W.T); np.fill_diagonal(W, 0.0)  # clean-up
-    x = np.where(np.array(labels01)==1.0, 1, -1)
-    val = 0.25 * float(np.sum(W * (1 - np.outer(x, x))))
-
-    # brute-force best (works for n<=22 or so)
-    best = float('-inf'); bestx=None
-    for s in range(1<<n):
-        xtry = np.array([(1 if (s>>i)&1 else -1) for i in range(n)])
-        v = 0.25 * float(np.sum(W * (1 - np.outer(xtry, xtry))))
-        if v > best + 1e-12 and v != 0.0:
-            best, bestx = v, xtry
-    if abs(best - claimed_cut) <= 1e-5:
-        return True
-    print(f"Validation failed: {val} != {claimed_cut} (best={best})")
-    return False
+# ------------------------------ Planted optimum --------------------------------
+def generate_psd_matrix(n, rng):
+    """Random symmetric matrix that is diagonally dominant, hence positive semidefinite."""
+    A = rng.random((n, n))
+    A = (A + A.T) / 2
+    np.fill_diagonal(A, 0)
+    np.fill_diagonal(A, A.sum(axis=1))
+    return A
 
 
-def validate_optimal_partition(W_flat, labels01, claimed_cut):
-    n = int(len(W_flat)**0.5)
-    W = np.array(W_flat, float).reshape(n, n)
-    W = 0.5*(W+W.T); np.fill_diagonal(W, 0.0)  # clean-up
-    x = np.where(np.array(labels01)==1.0, 1, -1)
-    val = 0.25 * float(np.sum(W * (1 - np.outer(x, x))))
+def gen_projection_planting(n, rng, nbr_planted):
+    """
+    Plant `nbr_planted` optimal partitions x_1..x_k.
 
-    # brute-force best (works for n<=22 or so)
-    best = float("-inf"); bestx=None
-    for s in range(1<<n):
-        xtry = np.array([(1 if (s>>i)&1 else -1) for i in range(n)])
-        v = 0.25 * float(np.sum(W * (1 - np.outer(xtry, xtry))))
-        if v > best + 1e-12 and v != 0.0:
-            best, bestx = v, xtry
-    if np.array_equal((bestx == 1).astype(int), labels01) or np.array_equal((bestx == 1).astype(int), 1 - labels01):
-        # print("Validation succeeded.")
-        # print(f"Solution: {bestx}, claimed: {labels01}")
-        return True
-    print(f"Validation failed, optimal partition: {(bestx == 1).astype(int)}, claimed: {labels01}")
-    print(f"Cut value: {best}, claimed: {claimed_cut}")
-    return False
+    Q = P S P + P/2 is positive semidefinite, and Q x_i = 0 because P projects out every x_i.
+    So x^T Q x >= 0 with equality at each x_i, which makes every x_i a maximum cut of Q.
+    Dropping the diagonal and rescaling do not change that.
 
-def gw_score(W: np.ndarray, find_cut=True) -> tuple[np.ndarray, np.ndarray, float]:
-    if find_cut:
-        res = solve(W, trials=512, solver="SCS", seed=0, polish=True)
-    else:
-        res = {"labels": np.ones(W.shape[0]), "objval": 0.0}
-    return W, res["labels"].astype(int), cut_value(W, res["labels"])
+    With one planted partition, W is almost 0 inside a side and 1 across, so a single row
+    gives the answer. Around 0.4 n partitions hide it from local search and from GW.
+    """
+    if not 1 <= nbr_planted < n:
+        raise ValueError(f"need 1 <= nbr_planted < nbr_nodes, got {nbr_planted} and {n}")
+    X = rng.choice([-1.0, 1.0], size=(n, nbr_planted))
+    basis, _ = np.linalg.qr(X)
+    P = np.eye(n) - basis @ basis.T
+    Q = P @ generate_psd_matrix(n, rng) @ P + 0.5 * P
+    Q = 0.5 * (Q + Q.T)
+    np.fill_diagonal(Q, 0.0)
+    return Q / np.sqrt(np.sum(Q ** 2) / (n * (n - 1))), X.T
 
+
+def gen_bqp_planting(n, rng, base=10.0):
+    """
+    Plant x* in the boolean quadratic problem min 1/2 x^T Q x - c^T x over {-1, 1}^(n-1).
+
+    With lambda_i = sum_j |Q_ij| and c = (Q + diag(lambda)) x*, the problem is convex once
+    diag(lambda) is added, and x* is its minimum. Node 0 turns the linear term into edges:
+    w_ij = q_ij and w_0i = -c_i. Q needs a zero diagonal for the convexity argument.
+    """
+    Q = rng.normal(scale=base, size=(n - 1, n - 1))
+    Q = 0.5 * (Q + Q.T)
+    np.fill_diagonal(Q, 0.0)
+    x = rng.choice([-1.0, 1.0], size=n - 1)
+    c = Q @ x + np.abs(Q).sum(axis=1) * x
+    W = np.zeros((n, n))
+    W[1:, 1:] = Q
+    W[0, 1:] = W[1:, 0] = -c
+    return W, np.r_[1.0, x][None]
+
+
+def gen_karloff(n, rng):
+    """
+    Karloff's graph: nodes are the m/2-subsets of m items, joined when they share one item.
+
+    Splitting by "contains item i" is a maximum cut for every i, and it equals the SDP bound.
+    The SDP solution mixes all of these cuts, so a random hyperplane loses 9-12% on average.
+    Extra nodes come from splitting a node into weighted copies, which leaves both the
+    maximum cut and the SDP bound unchanged. Node order is random.
+    """
+    sizes = [m for m in (6, 8, 10, 12) if math.comb(m, m // 2) <= n]
+    if not sizes:
+        raise ValueError("karloff graphs need at least 20 nodes")
+    m = sizes[-1]
+    member = np.array([[i in subset for i in range(m)]
+                       for subset in itertools.combinations(range(m), m // 2)], dtype=float)
+    base = len(member)
+    origin = rng.permutation(np.r_[np.arange(base), rng.integers(0, base, n - base)])
+    share = rng.uniform(0.2, 1.0, size=n)
+    share /= np.bincount(origin, share)[origin]
+    W = (member @ member.T == 1).astype(float)[np.ix_(origin, origin)] * np.outer(share, share)
+    return W, 2 * member[origin].T - 1
+
+
+# ------------------------------ No planted optimum ------------------------------
+def gen_fs(n, rng, dim):
+    """
+    Feige-Schechtman graph: random points on the sphere in R^dim, joined when the angle
+    between them is at least GW_WORST_ANGLE. `dim` must stay small: in high dimension all
+    pairs are close to 90 degrees and the graph has no edges.
+    """
+    for _ in range(1000):
+        V = rng.normal(size=(n, dim))
+        V /= np.linalg.norm(V, axis=1, keepdims=True)
+        W = (V @ V.T <= np.cos(np.deg2rad(GW_WORST_ANGLE))).astype(float)
+        if W.any():
+            return W
+    raise ValueError(f"no edges with nbr_nodes={n}, dim={dim}; lower --dim")
+
+
+def gen_random_dense(n, rng):
+    W = np.triu(rng.random((n, n)), 1)
+    return W + W.T
 
 
 # ------------------------------ Dataset I/O -----------------------------------
-def make_dataset(
-    num_graphs: int, n: int, out_csv: str, graph_type: str,
-    seed: int = 0,
-) -> None:
+def make_graph(index, options):
+    """Returns (W, solutions (k, n) in {0,1}, cut value, whether that cut is proven optimal)."""
+    n, graph_type = options["nbr_nodes"], options["graph_type"]
+    # Every graph has its own seed, so splits never share graphs and --workers changes nothing.
+    rng = np.random.default_rng([options["seed"], SPLITS.index(options["data_type"]), n, index])
+    if graph_type == "projection_planting":
+        W, solutions = gen_projection_planting(n, rng, options["nbr_planted"])
+    elif graph_type == "bqp_planting":
+        W, solutions = gen_bqp_planting(n, rng)
+    elif graph_type == "karloff":
+        W, solutions = gen_karloff(n, rng)
+    elif graph_type == "fs":
+        W, solutions = gen_fs(n, rng, options["dim"]), None
+    elif graph_type == "random_dense":
+        W, solutions = gen_random_dense(n, rng), None
+    else:
+        raise ValueError(f"Unknown graph_type '{graph_type}'")
+
+    W = W.astype(np.float32)  # as stored; everything below describes the stored graph
+    exact_W = W.astype(float)
+    certified = True
+    if solutions is None:
+        best, certified = best_known_cut(exact_W, rng, options["starts"], options["exact_seconds"])
+        solutions = best[None]
+    # x and -x are the same cut. Put node 0 in set 1, then sort, so that the training target
+    # (the first solution) depends only on the graph.
+    solutions = solutions * solutions[:, :1]
+    solutions = solutions[np.lexsort(solutions.T[::-1])]
+    return W, (solutions == 1).astype(np.int8), float(cut_value(exact_W, solutions[0])), certified
+
+
+def make_dataset(options, out_file):
     """
-    Save `num_graphs` instances. Each row:
-        [ flatten(W) , (x == 1)∈{0,1}^{m} , cut_value ],
-    where m == W.shape[0] (m = n+1 for planted-BQP 'real' mode, m = n for '01').
+    Save options["nbr_graphs"] graphs to a .npz file with arrays
+        W          (N, n, n) float32   weights
+        solutions  (N, k, n) 0/1       best partitions, node 0 always in set 1
+        cuts       (N,)                cut value of the solutions
+        certified  (N,) bool           True if that value is the proven optimum
+        info       JSON string         the options used
     """
-    rng = np.random.default_rng(seed)
-    Path(out_csv).parent.mkdir(parents=True, exist_ok=True)
-    stats_arr = []
-    outside_limit_items = 0
-    outside_measure = 0.0
+    count, n = options["nbr_graphs"], options["nbr_nodes"]
+    W = np.empty((count, n, n), dtype=np.float32)
+    solutions, cuts, certified = [], np.empty(count), np.empty(count, dtype=bool)
+    make = partial(make_graph, options=options)
 
-    with open(out_csv, "w") as f:
-        for _ in range(num_graphs):
+    def collect(graphs):
+        for i, (W[i], solution, cuts[i], certified[i]) in enumerate(graphs):
+            solutions.append(solution)
 
-            if graph_type == "projection_planting":
-                W, x, cut_val = gen_projection_planting(n=n)
-            elif graph_type == "fs_hard":
-                W, x, cut_val = gen_fs_hard(n=n)
-            elif graph_type == "bqp_planting":
-                W, x, cut_val = bqp_planting(n=n)
-            else:
-                raise ValueError(f"Unknown graph_type '{graph_type}'")
-            for item in W.flatten():
-                stats_arr.append(item)
-                if item > 1 or item < 0:
-                    outside_limit_items += 1
-                    if item > 1:
-                        outside_measure += abs(item - 1)
-                    else:
-                        outside_measure += abs(item)
-            W = np.round(W, 5)
-            cut_val = np.round(cut_val, 5)
+    if options["workers"] > 1:
+        with Pool(options["workers"]) as pool:
+            collect(pool.imap(make, range(count), chunksize=8))
+    else:
+        collect(map(make, range(count)))
 
-            row = np.concatenate([W.ravel(), (x == 1).astype(int), [cut_val]])
-            f.write(",".join(map(str, row)) + "\n")
-
-        print(f"mean= {np.mean(stats_arr):.2f}, std={np.std(stats_arr):.2f}")
-        print(f"Density: {np.count_nonzero(stats_arr)/(len(stats_arr)):.2f}")
-    print(f"Saved {num_graphs} graphs to '{out_csv}' "
-          f"(row length = {n*n + n + 1})")
-    
-def cut_value(W: np.ndarray, x: np.ndarray) -> float:
-    return 0.25 * float(np.sum(W * (1 - np.outer(x, x))))
-
-def brute_force_best(W: np.ndarray) -> tuple[float, np.ndarray]:
-    n = W.shape[0]
-    best_val, best_x = -1.0, None
-    for s in range(1 << (n-1)):  # fix x[0]=+1 to remove global sign
-        x = np.ones(n, dtype=int)
-        # fill x[1:]
-        for i in range(1, n):
-            x[i] = 1 if (s >> (i-1)) & 1 else -1
-        v = cut_value(W, x)
-        if v > best_val + 1e-12:
-            best_val, best_x = v, x
-    return best_val, best_x
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(out_file, W=W, solutions=np.stack(solutions), cuts=cuts, certified=certified,
+             info=json.dumps(options))
+    pairs = count * n * (n - 1)
+    print(f"edge weights: mean={W.sum(dtype=float) / pairs:.3f}, density={np.count_nonzero(W) / pairs:.2f}, "
+          f"negative={np.count_nonzero(W < 0) / pairs:.2f}")
+    print(f"proven optimal labels: {certified.sum()}/{count}")
+    print(f"Saved {count} graphs to '{out_file}'")
 
 
-def gen_fs_hard(n, d=int(3e3), theta1_deg=89, theta2_deg=91, rng=None):
-    """Hard spherical Max-Cut instance for GW (hat bump around 90°)."""
-    rng = np.random.default_rng()
-    V = rng.normal(size=(n, d)); V /= np.linalg.norm(V, axis=1, keepdims=True) + 1e-12
-    S = V @ V.T
-    S = np.clip(S, -1.0, 1.0)
-    A = np.arccos(S)
-    t1, t2 = np.deg2rad(theta1_deg), np.deg2rad(theta2_deg)
-    c, h = 0.5*(t1+t2), 0.5*(t2-t1)
-    W = 1.0 - np.abs(A - c)/(h + 1e-12)
-    W[(A < t1) | (A > t2)] = 0.0
-    W = np.clip(W, 0.0, 1.0)
-    np.fill_diagonal(W, 0.0)
-    W = 0.5*(W + W.T)
-    # normalize average edge weight to 1 (optional but helpful)
-    m = n*(n-1)/2; avg = W.sum()/(2*m)
-    return gw_score(W/avg if avg > 0 else W, find_cut=True)
-
-
-def bqp_planting(n_inner: int, base: float = 10.0, seed: int | None = None):
-    """
-    Generate ONE planted Max-Cut instance (keeping-equivalence style).
-
-    Parameters
-    ----------
-    n_inner : int
-        Size of the original BQP (before augmentation). Returned graph has n_inner+1 nodes.
-    base : float
-        Scale for the random symmetric matrix Q ~ N(0, base^2).
-    seed : int | None
-        RNG seed.
-
-    Returns
-    -------
-    W : (n_inner+1, n_inner+1) np.ndarray
-        Symmetric weight matrix with zero diagonal (augmented graph).
-    s01 : (n_inner+1,) np.ndarray
-        Planted labels in {0, 1}, with s01[0] = 1 for the new node.
-    cut_value : float
-        Cut value of (W, s01), computed consistently on the returned instance.
-    """
-    rng = np.random.RandomState(seed) if seed is not None else np.random
-    Q = rng.randn(n_inner, n_inner) * base
-    Q = 0.5 * (Q + Q.T)
-    x01 = rng.randint(0, 2, size=n_inner)
-    x_star = (2 * x01 - 1).astype(np.float64)
-    absQ = np.abs(Q)
-    lam = absQ.sum(axis=1) - np.diag(absQ)
-    c = Q @ x_star + lam * x_star
-    upper = np.triu(Q, k=1) * 0.25
-    W = np.zeros((n_inner + 1, n_inner + 1), dtype=np.float64)
-    W[1:, 1:] = upper + upper.T
-    row_sums_offdiag = Q.sum(axis=1) - np.diag(Q)
-    w0 = 0.25 * row_sums_offdiag + 0.5 * c
-    W[0, 1:] = w0
-    W[1:, 0] = w0
-    np.fill_diagonal(W, 0.0)
-    s01 = np.empty(n_inner + 1, dtype=np.float64)
-    s01[0] = 1
-    s01[1:] = x01.astype(np.float64)
-    t = 2 * s01 - 1
-    cut_value = 0.25 * float(np.sum(W * (1.0 - np.outer(t, t))))
-    return W, s01, cut_value
-
-
-def generate_psd_matrix(n):
-    """Generates a random NSD matrix of size n x n."""
-    A = np.random.rand(n, n)  # Generate a random matrix
-    A = (A + A.T) / 2          # Make it symmetric
-    np.fill_diagonal(A, 0)    # Ensure diagonal is zero
-
-    for i in range(n):
-        row_sum = np.sum(np.abs(A[i, :]))
-        A[i, i] = row_sum  # Set diagonal to satisfy NSD condition
-
-    return A
-
-def gen_projection_planting(
-    n: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Generate ONE Max-Cut instance using the 'projection planting' planting scheme.
-    """
-
-    rng = np.random.default_rng()
-
-    x_star = rng.choice([-1, 1], size=n)
-
-    # Projector that kills x_star
-    gamma = 1
-    P = np.eye(n) - gamma * np.outer(x_star, x_star) / float(n)
-
-    # Random PSD on the orthogonal subspace
-    k = n  
-    # A = rng.uniform(0.4, 0.6, size=(k, n))
-    # A = rng.exponential(2/n, size=(k, n))  # exponential distribution for positive weights
-    mean = 1
-    std = 0.5**2
-    #A = rng.normal((mean**0.5) * (n**-0.5), (std**0.5) * n**(-0.25), size=(k, n))
-    # A = rng.binomial(1, (1/(2*(n**0.5))), size=(k, n))
-    A = generate_psd_matrix(n)
-
-    S = A#.T @ A
-    Q = P @ S @ P
-    Q += 5e-1 * P
-    #Q = 0.5 * (Q + Q.T)
-
-    np.fill_diagonal(Q, 0.0)
-    cut_value = 0.25 * float(np.sum(Q * (1 - np.outer(x_star, x_star))))
-    # if n < 15:
-    #     validate(Q.flatten(), (x_star == 1).astype(int), cut_value)
-    return Q, x_star.astype(int), cut_value
-
-
-def permute_W(W, rng):
-    n = W.shape[0]
-    perm = rng.permutation(n)
-    return W[np.ix_(perm, perm)], perm
-
-    
 # ------------------------------ CLI Interface ---------------------------------
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate planted Max-Cut instances via BQP method.")
-    parser.add_argument("--nbr_nodes", type=int, required=True, help="Number of nodes in each graph.")
-    parser.add_argument("--data_type", choices=["train", "test", "debug", "validation"], default="debug")
-    parser.add_argument("--nbr_graphs", type=int, default=1000, help="Number of graphs to generate.")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--nbr_nodes", type=int, required=True, help="Number of nodes in each graph")
+    parser.add_argument("--data_type", choices=SPLITS, default="debug")
+    parser.add_argument("--nbr_graphs", type=int, default=1000, help="Number of graphs to generate")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--graph_type", choices=["bqp_planting", "projection_planting", "fs_hard"], default="bqp_planting",
-                        help="Type of graph to generate")
-    args = parser.parse_args()
+    parser.add_argument("--graph_type", default="projection_planting",
+                        choices=["projection_planting", "bqp_planting", "karloff", "fs", "random_dense"])
+    parser.add_argument("--nbr_planted", type=int,
+                        help="projection_planting: number of planted partitions (default 0.4 * nbr_nodes)")
+    parser.add_argument("--dim", type=int, default=3, help="fs: dimension of the sphere")
+    parser.add_argument("--starts", type=int, default=1000, help="fs, random_dense: local searches per graph")
+    parser.add_argument("--exact_seconds", type=float, default=0.0,
+                        help="fs, random_dense: time limit per graph for the exact solver (0 = skip it)")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel processes")
+    parser.add_argument("--data_dir", default="data")
+    options = vars(parser.parse_args())
+    if options["nbr_planted"] is None:
+        options["nbr_planted"] = max(1, round(0.4 * options["nbr_nodes"]))
 
-    N = args.nbr_nodes
-    
-    folder = os.path.join(Path("data"), args.data_type)
-    if not os.path.exists(folder):
-        os.makedirs(folder)
+    data_dir = Path(options.pop("data_dir"))
+    out_file = data_dir / options["data_type"] / f"{options['graph_type']}_n={options['nbr_nodes']}.npz"
+    start = time.time()
+    make_dataset(options, out_file)
+    print(f"Done in {time.time() - start:.1f} seconds.")
 
-    num_graphs = args.nbr_graphs
 
-    out_file = os.path.join(folder, f"{args.data_type}_n={N}.csv")
-    time0 = time.time()
-    make_dataset(num_graphs, N, out_file, graph_type=args.graph_type, seed=args.seed)
-    print(f"Done in {time.time() - time0:.1f} seconds.")
+if __name__ == "__main__":
+    main()

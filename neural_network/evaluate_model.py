@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--run", help="Run directory. Default: latest run matching --model and --nbr_nodes")
     parser.add_argument("--model", default="lstm", choices=sorted(MODELS))
     parser.add_argument("--nbr_nodes", type=int, default=10)
+    parser.add_argument("--graph_type", help="Family to test on. Default: the one the run was trained on")
     parser.add_argument("--split", default="test", choices=["train", "validation", "test"])
     parser.add_argument("--compile_model", type=str2bool, default=False, help="Time inference with torch.compile")
     parser.add_argument("--data_dir", default="data")
@@ -45,10 +46,12 @@ def main():
 
     run_dir = Path(args.run) if args.run else find_latest_run(args.out_dir, args.model, args.nbr_nodes)
     model, config = load_run(run_dir)
-    X, Y, cuts = load_dataset(Path(args.data_dir) / args.split / f"{args.split}_n={config['nbr_nodes']}.csv")
-    result = score(model, X, Y, cuts)
-    result["inference_ms_per_graph"] = measure_inference_speed(model, X[:200], args.compile_model)
-    print(f"Run: {run_dir} ({config['model']}, n={config['nbr_nodes']}), split: {args.split}")
+    graph_type = args.graph_type or config["graph_type"]
+    data = load_dataset(args.data_dir, args.split, graph_type, config["nbr_nodes"])
+    result = score(model, data)
+    result["inference_ms_per_graph"] = measure_inference_speed(model, data.W[:200], args.compile_model)
+    print(f"Run: {run_dir} ({config['model']}, n={config['nbr_nodes']}, "
+          f"trained on {config['graph_type']}), tested on: {graph_type} {args.split}")
     print(json.dumps(result, indent=2))
 
 

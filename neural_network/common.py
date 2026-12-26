@@ -1,6 +1,8 @@
 """Helpers shared by training, evaluation and the tests."""
 import argparse
-import math
+import json
+from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -25,19 +27,21 @@ def get_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def load_dataset(filename):
-    """
-    Read rows of [flattened W (n*n), 0/1 labels (n), cut value].
-    Returns: W (N, n, n) float32, labels (N, n) int, cut values (N,) float.
-    """
-    data = np.loadtxt(filename, delimiter=",", dtype=float, ndmin=2)
-    num_samples, total_dim = data.shape
-    n = (math.isqrt(1 + 4 * (total_dim - 1)) - 1) // 2
-    if n * n + n + 1 != total_dim:
-        raise ValueError(f"{filename}: row length {total_dim} is not n^2+n+1")
-    X = data[:, :n * n].reshape(num_samples, n, n).astype(np.float32)
-    Y = (data[:, n * n:n * n + n] == 1).astype(int)
-    return X, Y, data[:, -1]
+class Dataset(NamedTuple):
+    W: np.ndarray          # (N, n, n) float32 weights
+    solutions: np.ndarray  # (N, k, n) 0/1, the best known partitions of each graph
+    cuts: np.ndarray       # (N,) cut value of those partitions
+    certified: np.ndarray  # (N,) bool, True if the cut value is the proven optimum
+    info: dict             # generator options
+
+    def head(self, count):
+        return Dataset(*(a[:count] for a in self[:4]), self.info)
+
+
+def load_dataset(data_dir, split, graph_type, n):
+    """Read a file written by data/gen_maxcut_data.py."""
+    with np.load(Path(data_dir) / split / f"{graph_type}_n={n}.npz") as f:
+        return Dataset(f["W"], f["solutions"], f["cuts"], f["certified"], json.loads(str(f["info"])))
 
 
 def build_target_sequences(Y, n):
@@ -73,34 +77,40 @@ def cut_value_batch(adj: torch.Tensor, m: torch.Tensor):
     return val
 
 
-def partition_accuracy_batch(pred: torch.Tensor, target: torch.Tensor):
-    """Fraction of nodes on the right side, ignoring which side is called 1. Returns (b,)."""
-    matches = (pred.bool() == target.bool()).float().mean(dim=1)
-    return torch.maximum(matches, 1.0 - matches)
+def partition_accuracy_batch(pred: torch.Tensor, solutions: torch.Tensor):
+    """
+    pred: (b, n), solutions: (b, k, n), both in {0,1}
+    Fraction of nodes on the right side compared with the closest solution, ignoring which
+    side is called 1. Returns (b,).
+    """
+    matches = (pred.bool().unsqueeze(1) == solutions.bool()).float().mean(dim=2)
+    return torch.maximum(matches, 1.0 - matches).amax(dim=1)
 
 
 @torch.no_grad()
-def score(model, X, Y, cuts, batch_size=256):
+def score(model, data, batch_size=256):
     """
-    Decode every graph and compare it with the stored solution.
-    cut_ratio is the summed cut divided by the summed stored cut.
+    Decode every graph and compare it with the stored solutions.
+    cut_ratio is the summed cut divided by the summed stored cut. That is cut / optimal only
+    if certified is 1.0; otherwise the stored cuts are the best known and can be beaten.
     """
     was_training = model.training
     model.eval()
     device = next(model.parameters()).device
-    n = X.shape[1]
+    n = data.W.shape[1]
     total_cut, total_acc = 0.0, 0.0
-    for start in range(0, len(X), batch_size):
-        adj = torch.as_tensor(X[start:start + batch_size], device=device)
-        target = torch.as_tensor(Y[start:start + batch_size], device=device)
+    for start in range(0, len(data.W), batch_size):
+        adj = torch.as_tensor(data.W[start:start + batch_size], device=device)
+        solutions = torch.as_tensor(data.solutions[start:start + batch_size], device=device)
         pred = sequences_to_masks(model(adj), n, device)
         total_cut += cut_value_batch(adj, pred).sum().item()
-        total_acc += partition_accuracy_batch(pred, target).sum().item()
+        total_acc += partition_accuracy_batch(pred, solutions).sum().item()
     model.train(was_training)
     return {
-        "cut_ratio": total_cut / float(np.sum(cuts)),
-        "partition_accuracy": total_acc / len(X),
-        "graphs": len(X),
+        "cut_ratio": total_cut / float(data.cuts.sum()),
+        "partition_accuracy": total_acc / len(data.W),
+        "graphs": len(data.W),
+        "certified": float(data.certified.mean()),
     }
 
 

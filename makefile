@@ -9,6 +9,8 @@ nbr_graphs ?= 1000
 model ?= transformer
 graph_encoding ?= False
 learning_rate ?= 0.001
+seed ?= 0
+workers ?= 1
 epochs ?= 1000
 split ?= test
 compile_model ?= False
@@ -26,16 +28,18 @@ setup:
 .PHONY: gen_data
 gen_data:
 # make gen_data data_type=debug nbr_nodes=21
-	uv run python $(ROOT_DIR)/data/gen_maxcut_data.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --data_type $(data_type) --nbr_graphs $(nbr_graphs)
+# make gen_data graph_type=fs nbr_nodes=40 args="--exact_seconds 20"
+	uv run python $(ROOT_DIR)/data/gen_maxcut_data.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --data_type $(data_type) --nbr_graphs $(nbr_graphs) --seed $(seed) --workers $(workers) $(args)
 
 .PHONY: train
 train:
-	uv run python $(ROOT_DIR)/neural_network/train_network.py --nbr_nodes $(nbr_nodes) --model $(model) --graph_encoding $(graph_encoding) --learning_rate $(learning_rate) --epochs $(epochs)
+	uv run python $(ROOT_DIR)/neural_network/train_network.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --model $(model) --graph_encoding $(graph_encoding) --learning_rate $(learning_rate) --epochs $(epochs) --seed $(seed) $(args)
 
-# Evaluates the latest saved run with this model and number of nodes
+# Evaluates the latest saved run with this model and number of nodes.
+# Test it on another family with args="--graph_type karloff"
 .PHONY: evaluate
 evaluate:
-	uv run python $(ROOT_DIR)/neural_network/evaluate_model.py --nbr_nodes $(nbr_nodes) --model $(model) --split $(split) --compile_model $(compile_model)
+	uv run python $(ROOT_DIR)/neural_network/evaluate_model.py --nbr_nodes $(nbr_nodes) --model $(model) --split $(split) --compile_model $(compile_model) $(args)
 
 .PHONY: test
 test:

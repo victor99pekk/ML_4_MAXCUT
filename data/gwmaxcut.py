@@ -1,6 +1,6 @@
 
 """
-gwmaxcut.py — Goemans–Williamson Max-Cut (SDP + randomized rounding) in one file.
+gwmaxcut.py — Goemans–Williamson Max-Cut (SDP + randomized rounding).
 
 Usage (Python):
     import numpy as np
@@ -34,6 +34,8 @@ from typing import Optional, Tuple, Dict, Any
 import numpy as np
 import cvxpy as cp
 
+from solvers import cut_value
+
 
 __all__ = [
     "solve",
@@ -44,21 +46,6 @@ __all__ = [
 
 
 # -------------------------- helpers --------------------------
-def cut_value(W: np.ndarray, s: np.ndarray) -> float:
-    """
-    Compute cut value for ±1 labels s.
-    value = sum_{i<j} w_ij * 1[s_i != s_j]
-          = 0.25 * sum_{i,j} w_ij * (1 - s_i s_j)
-
-    Args:
-        W: (n x n) symmetric, nonnegative, zero-diagonal
-        s: (n,) ±1 integer array
-    """
-    W = np.asarray(W, dtype=float)
-    s = np.asarray(s, dtype=int)
-    return 0.25 * float(np.sum(W * (1.0 - np.outer(s, s))))
-
-
 def _symmetrize_clean(W: np.ndarray) -> np.ndarray:
     W = np.asarray(W, dtype=float)
     W = 0.5 * (W + W.T)
