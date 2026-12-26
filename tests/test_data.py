@@ -51,7 +51,7 @@ def test_karloff_cut_equals_eigenvalue_bound(n):
 def test_default_planting_does_not_leak_through_one_row():
     accuracy = []
     for index in range(30):
-        W, solutions, _, _ = make_graph(index, options("projection_planting", 70, nbr_planted=28))
+        W, solutions, _, _ = make_graph(index, options("projection_planting", 70, nbr_planted=35))
         guess = W[0] <= np.median(W[0])
         match = (guess == solutions.astype(bool)).mean(axis=1)
         accuracy.append(np.maximum(match, 1 - match).max())

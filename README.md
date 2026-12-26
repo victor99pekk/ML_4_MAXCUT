@@ -22,7 +22,7 @@ make test
 
 | Family | Label | Use |
 |---|---|---|
-| `projection_planting` | proven, planted | main benchmark: 0.4 n planted partitions make it hard for GW and local search |
+| `projection_planting` | proven, planted | main benchmark: n/2 planted partitions make it hard for GW and local search from about n = 70 |
 | `karloff` | proven, n >= 20 | test only: hard for a single GW rounding, easy for local search |
 | `random_dense` | best known | ordinary dense graphs |
 | `fs` | best known, or exact with `args="--exact_seconds 20"` | the SDP bound is far above the true cut |

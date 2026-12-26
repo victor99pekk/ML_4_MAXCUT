@@ -49,7 +49,8 @@ def gen_projection_planting(n, rng, nbr_planted):
     Dropping the diagonal and rescaling do not change that.
 
     With one planted partition, W is almost 0 inside a side and 1 across, so a single row
-    gives the answer. Around 0.4 n partitions hide it from local search and from GW.
+    gives the answer. With n/2 partitions and n = 140, 10,000 local searches do not find one;
+    small graphs (n <= 40) stay easy.
     """
     if not 1 <= nbr_planted < n:
         raise ValueError(f"need 1 <= nbr_planted < nbr_nodes, got {nbr_planted} and {n}")
@@ -201,7 +202,7 @@ def main():
     parser.add_argument("--graph_type", default="projection_planting",
                         choices=["projection_planting", "bqp_planting", "karloff", "fs", "random_dense"])
     parser.add_argument("--nbr_planted", type=int,
-                        help="projection_planting: number of planted partitions (default 0.4 * nbr_nodes)")
+                        help="projection_planting: number of planted partitions (default nbr_nodes / 2)")
     parser.add_argument("--dim", type=int, default=3, help="fs: dimension of the sphere")
     parser.add_argument("--starts", type=int, default=1000, help="fs, random_dense: local searches per graph")
     parser.add_argument("--exact_seconds", type=float, default=0.0,
@@ -210,7 +211,7 @@ def main():
     parser.add_argument("--data_dir", default="data")
     options = vars(parser.parse_args())
     if options["nbr_planted"] is None:
-        options["nbr_planted"] = max(1, round(0.4 * options["nbr_nodes"]))
+        options["nbr_planted"] = max(1, options["nbr_nodes"] // 2)
 
     data_dir = Path(options.pop("data_dir"))
     out_file = data_dir / options["data_type"] / f"{options['graph_type']}_n={options['nbr_nodes']}.npz"
