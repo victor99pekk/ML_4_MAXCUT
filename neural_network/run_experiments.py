@@ -11,7 +11,7 @@ import shutil
 import time
 from pathlib import Path
 
-from common import load_dataset, score
+from common import get_device, load_dataset, score
 from gen_maxcut_data import make_dataset
 from train_network import make_parser, train, write_json
 
@@ -102,6 +102,9 @@ def main():
 
     todo = [run for run in todo if not directory(*run).exists()]
     print(f"{total - len(todo)} of {total} runs are already done")
+    print(f"Training on: {get_device()}")
+    if get_device().type == "cpu" and any(run[0] > 20 for run in todo):
+        print("WARNING: no GPU found. The n = 140 runs would take days")
     loaded, data = None, None
     for i, (n, family, seed, model) in enumerate(todo, 1):
         if loaded != (n, family):
