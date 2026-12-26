@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import torch
@@ -38,6 +39,9 @@ def main():
     parser.add_argument("--data_dir", default="data")
     parser.add_argument("--out_dir", default="neural_network/experiments")
     args = parser.parse_args()
+    if args.compile_model and sys.platform == "darwin":
+        # Compiled code can load a second OpenMP runtime, which deadlocks when Python exits.
+        parser.error("--compile_model True is not supported on macOS")
 
     run_dir = Path(args.run) if args.run else find_latest_run(args.out_dir, args.model, args.nbr_nodes)
     model, config = load_run(run_dir)
