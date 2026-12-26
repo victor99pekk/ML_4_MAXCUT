@@ -1,95 +1,52 @@
 import argparse
-import math
-import numpy as np
+import json
+from pathlib import Path
+
 import torch
-import time
 
-from models.PointerNet import PointerNetwork
-from models.TransformerPointer import TransformerNetwork
+from common import MODELS, build_model, get_device, load_dataset, score, str2bool
+from train_network import measure_inference_speed
 
-embedding_dim = 128
-hidden_dim    = 256
-batch_size    = 20
-num_epochs    = 1 * 10**2
-lr            = 0.01
-multiplier = 1
-n = 5
-model_name = "PointerNetwork"  # or "TransformerNetwork"
-model_name = "TransformerNetwork"  # or "PointerNetwork"
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-compile = False  # Set to True if you want to use torch.compile (PyTorch 2.0+)
 
-def load_dataset(filename):
-    import math
-    data = np.loadtxt(filename, delimiter=",", dtype=int)
-    if len(data.shape) == 1:
-        num_samples, total_dim = 1, data.shape[0]
-    else:
-        num_samples, total_dim = data.shape
-    n = int((-1 + math.sqrt(1 + 4 * (total_dim - 1))) / 2)
-    assert n*n + n + 1 == total_dim, f"Bad format: {total_dim} != n^2+n+1"
-    X = data[:, :n*n].reshape(num_samples, n, n).astype(np.float32)
-    Y = data[:, n*n:n*n+n].astype(int)  # This can be ±1 or 0/1
-    mc = data[:, -1]
-    return X, Y, n, mc
+def find_latest_run(out_dir, model_name, n):
+    """Most recently saved run of this model and graph size."""
+    matches = []
+    for path in Path(out_dir).glob("nbr_*/config.json"):
+        config = json.loads(path.read_text())
+        weights = path.parent / "weights.pth"
+        if config["model"] == model_name and config["nbr_nodes"] == n and weights.exists():
+            matches.append((weights.stat().st_mtime, path.parent))
+    if not matches:
+        raise FileNotFoundError(f"no saved {model_name} run with n={n} in {out_dir}; train one first")
+    return max(matches)[1]
+
+
+def load_run(run_dir):
+    config = json.loads((Path(run_dir) / "config.json").read_text())
+    model = build_model(config).to(get_device())
+    model.load_state_dict(torch.load(Path(run_dir) / "weights.pth", map_location=get_device(), weights_only=True))
+    return model.eval(), config
+
 
 def main():
-    parser = argparse.ArgumentParser(description="Test a trained Max-Cut model")
-    parser.add_argument('--model_name', type=str, default='lstm', choices=['lstm', 'transformer'],
-                        help='Model type to use')
-    parser.add_argument('--n', type=int, default=10, help='Number of nodes')
-    parser.add_argument('--compile_model', type=bool, default=True, help='Use torch.compile for model')
+    parser = argparse.ArgumentParser(description="Evaluate a trained Max-Cut model")
+    parser.add_argument("--run", help="Run directory. Default: latest run matching --model and --nbr_nodes")
+    parser.add_argument("--model", default="lstm", choices=sorted(MODELS))
+    parser.add_argument("--nbr_nodes", type=int, default=10)
+    parser.add_argument("--split", default="test", choices=["train", "validation", "test"])
+    parser.add_argument("--compile_model", type=str2bool, default=False, help="Time inference with torch.compile")
+    parser.add_argument("--data_dir", default="data")
+    parser.add_argument("--out_dir", default="neural_network/experiments")
     args = parser.parse_args()
-    model_name = args.model_name
-    n = args.n
-    compile_model = args.compile
 
-    global embedding_dim, hidden_dim, multiplier, device
+    run_dir = Path(args.run) if args.run else find_latest_run(args.out_dir, args.model, args.nbr_nodes)
+    model, config = load_run(run_dir)
+    X, Y, cuts = load_dataset(Path(args.data_dir) / args.split / f"{args.split}_n={config['nbr_nodes']}.csv")
+    result = score(model, X, Y, cuts)
+    result["inference_ms_per_graph"] = measure_inference_speed(model, X[:200], args.compile_model)
+    print(f"Run: {run_dir} ({config['model']}, n={config['nbr_nodes']}), split: {args.split}")
+    print(json.dumps(result, indent=2))
 
-    if model_name == "lstm":
-        model = PointerNetwork(input_dim=n,
-                            embedding_dim=embedding_dim,
-                            hidden_dim=hidden_dim,
-                            multiplier=multiplier).to(device)
-        model.load_state_dict(torch.load(f"neural_network/experiments/transformer/{n}/weights.pth", map_location=device))
 
-    elif model_name == "transformer":
-        model = TransformerNetwork(input_dim=n,
-                            embedding_dim=embedding_dim,
-                            hidden_dim=hidden_dim,
-                            multiplier=multiplier).to(device)
-        model.load_state_dict(torch.load(f"neural_network/experiments/LSTM/{n}/weights.pth", map_location=device))
-
-    if compile_model:
-        model = torch.compile(model)
-    model.eval()
-    inputs, targets, n,_= load_dataset(f"data/validation/validation_n={n}.csv")  # Load only the adjacency matrix part
-    inputs = torch.tensor(inputs)  # Convert to tensor
-    targets = torch.tensor(targets)
-
-    # Iterate over each sample for inference and measure time
-    outputs = []
-    start_time = time.time()
-    total_maxcut = 0.0
-    with torch.no_grad():
-        for i in range(inputs.shape[0]):
-            x_sample = inputs[i].unsqueeze(0)  # Add batch dimension
-            output = model(x_sample)
-            # If output is a tensor, detach and move to cpu, else convert to tensor
-            if isinstance(output, torch.Tensor):
-                outputs.append(output.squeeze(0).cpu().numpy())
-            else:
-                outputs.append(np.array(output))
-    end_time = time.time()
-    inference_time = end_time - start_time
-    print(f"Inference time for {inputs.shape[0]} samples: {inference_time:.4f} seconds")
-    
-    total_maxcut = 0.0
-    for i in range(inputs.shape[0]):
-        W = inputs[i].cpu().numpy()
-        pred = outputs[i]
-        cut = np.sum(W * (1 - np.outer(pred, pred))) * 0.25
-        total_maxcut += cut
-    print(f"Total Max-Cut value for all samples: {total_maxcut:.4f}")
 if __name__ == "__main__":
     main()

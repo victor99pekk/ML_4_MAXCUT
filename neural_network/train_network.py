@@ -1,377 +1,177 @@
 import argparse
-import csv
-import os
+import json
 import time
-import numpy as np
-import torch
-from models.PointerNet import *
-from models.TransformerPointer import *
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from torch.cuda.amp import autocast, GradScaler
-import math
-import traceback
+import torch
+
+from common import (MODELS, build_model, build_target_sequences, get_device,
+                    load_dataset, score, str2bool)
 
 
-def partition_to_sequence(bits):
-    indices = [i for i, b in enumerate(bits) if b == 1]
-    return indices + [len(bits)]
+def new_run_dir(out_dir):
+    i = 1
+    while (Path(out_dir) / f"nbr_{i}").exists():
+        i += 1
+    run_dir = Path(out_dir) / f"nbr_{i}"
+    run_dir.mkdir(parents=True)
+    return run_dir
 
-def load_dataset(filename):
-    data = np.loadtxt(filename, delimiter=",", dtype=float)
-    if len(data.shape) == 1:
-        num_samples, total_dim = 1, data.shape[0]
-    else:
-        num_samples, total_dim = data.shape
-    n = int((-1 + math.sqrt(1 + 4 * (total_dim - 1))) / 2)
-    assert n*n + n + 1 == total_dim, f"Bad format: {total_dim} != n^2+n+1"
-    X = data[:, :n*n].reshape(num_samples, n, n).astype(np.float32)
-    Y = data[:, n*n:n*n+n].astype(int)  # This can be ±1 or 0/1
-    mc = data[:, -1]
-    return X, Y, n, mc
 
-def build_target_sequences(Y, n):
-    eos = n
-    seqs = []
-    for sol in Y:
-        set1 = sorted(i for i, v in enumerate(sol) if v == 1)
-        set0 = sorted(-100 for i, v in enumerate(sol) if v != 1)
-        seqs.append(set1 + [eos] + set0)
-    return seqs
+def training_loop(model, optimizer, train_data, val_data, config, run_dir, history):
+    """
+    Train for config["epochs"] epochs. Every config["eval_every"] samples, and once at the
+    end, score the model on validation graphs. The best weights go to run_dir/weights.pth.
+    Ctrl-C ends training early; any other exception propagates.
+    """
+    device = next(model.parameters()).device
+    use_amp = device.type == "cuda"
+    scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
+    X_train, Y_train, _ = train_data
+    n, batch_size = X_train.shape[1], config["batch_size"]
+    X = torch.as_tensor(X_train, device=device)
+    targets = torch.tensor(build_target_sequences(Y_train, n), device=device)
+    best = float("-inf")
+    samples_seen, since_eval, loss_sum = 0, 0, 0.0
 
-def convert_target_to_tensor(target_seq, n, device):
-    batch_size = len(target_seq)
-    max_len = max(len(seq) for seq in target_seq)
-    target_tensor = torch.full((batch_size, max_len), -100, dtype=torch.long, device=device)
-    for i, seq in enumerate(target_seq):
-        target_tensor[i, :len(seq)] = torch.tensor(seq, dtype=torch.long, device=device)
-    return target_tensor.long()
+    def evaluate_and_checkpoint():
+        nonlocal best, since_eval, loss_sum
+        entry = {"samples_seen": samples_seen,
+                 "train_loss": loss_sum / since_eval if since_eval else None,
+                 **score(model, *val_data)}
+        history.append(entry)
+        if entry["cut_ratio"] > best:
+            best = entry["cut_ratio"]
+            torch.save(model.state_dict(), run_dir / "weights.pth")
+        since_eval, loss_sum = 0, 0.0
+        print(f"samples {samples_seen}: train loss {entry['train_loss']}, "
+              f"val cut/optimal {entry['cut_ratio']:.5f}, "
+              f"val partition accuracy {entry['partition_accuracy']:.5f}")
 
-def cut_value(output, matrix):
+    completed = False
+    model.train()
+    try:
+        for _ in range(config["epochs"]):
+            for idx in torch.randperm(len(X), device=device).split(batch_size):
+                optimizer.zero_grad()
+                with torch.amp.autocast(device.type, enabled=use_amp):
+                    loss = model(X[idx], target_seq=targets[idx])
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"loss is {loss.item()} after {samples_seen} samples")
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+                samples_seen += len(idx)
+                since_eval += len(idx)
+                loss_sum += loss.item() * len(idx)
+                if since_eval >= config["eval_every"]:
+                    evaluate_and_checkpoint()
+        completed = True
+    except KeyboardInterrupt:
+        print("\n[Ctrl-C] leaving training loop early")
+    if since_eval or not history:
+        evaluate_and_checkpoint()
+    return {"samples_seen": samples_seen, "completed": completed, "best_val_cut_ratio": best}
 
-    n = matrix.shape[0]
-    value = 0
-    for i in range(0, n):
-        for j in range(i+1, n):
-            if output[i] != output[j]:
-                value += matrix[i, j]
-    return value
 
 @torch.no_grad()
-def partition_match_ratio_torch(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    if pred.shape != target.shape or pred.ndim != 1:
-        raise ValueError("Use 1D tensors of the same shape.")
-    # work in bool to use logical XOR efficiently
-    pred_b = pred.to(torch.bool)
-    target_b = target.to(torch.bool)
-    diffs = torch.sum(pred_b ^ target_b)  # count where they differ
-    n = pred_b.numel()
-    matches = n - diffs
-    # complement-invariant accuracy
-    return torch.maximum(matches, diffs).to(torch.float32) / float(n)
-
-def measure_inference_speed(model, X, device, compile_model: bool = False):
-    if compile_model:
-        model._compiled = torch.compile(model)
-        print("[measure_inference_speed] model compiled with torch.compile")
+def measure_inference_speed(model, X, compile_model=False):
+    """Average milliseconds per graph, one graph at a time, after one warm-up call."""
+    was_training = model.training
     model.eval()
-    X = X.to(device)
-    with torch.no_grad():
-        start_time = time.perf_counter()
-        for i in range(X.size(0)):
-            _ = model(X[i].unsqueeze(0))
-        end_time = time.perf_counter()
-    total_time = end_time - start_time
-    avg_time_per_instance = total_time / X.size(0)
-    print(f"\nAverage inference time per instance: {avg_time_per_instance*1000:.2f} ms")
-    model.train()
+    # Keep the compiled wrapper out of `model`: storing it as an attribute makes the model
+    # its own submodule, and every later model.eval() recurses forever.
+    run = torch.compile(model) if compile_model else model
+    device = next(model.parameters()).device
+    X = torch.as_tensor(X, device=device)
 
-def evaluate(mc, model, X, Y, n):
-    model.eval()
-    with torch.no_grad():
-        outputs = model(X)
-        total_cut = 0
-        partition_acc = 0.0
-        for i, out_seq in enumerate(outputs):
-            eos_pos = out_seq.index(n) if n in out_seq else len(out_seq)
-            chosen = set(out_seq[:eos_pos])
-            pred = np.zeros(n, dtype=int)
-            pred[list(chosen)] = 1
-            mat = X[i].detach().cpu().numpy()  # ensure NumPy
-            total_cut += cut_value(pred, mat)
-            partition_acc += partition_match_ratio_torch(
-                torch.tensor(pred, device=X.device),
-                torch.tensor(Y[i], device=X.device)
-            ).item()
+    def sync():
+        if device.type == "cuda":
+            torch.cuda.synchronize()
 
-        mc = float(mc.sum().item())
-        score_acc = total_cut / mc if mc != 0 else float('nan')
-        
-        print(f"\ncut / optimal: {round(total_cut)}/{round(mc)}  =  {max(score_acc, 0.0):.5f}")
-        print(f"partition accuracy:                   {partition_acc/len(Y):3f}\n")
-    model.train()
-    return score_acc
+    run(X[:1])
+    sync()
+    start = time.perf_counter()
+    for i in range(len(X)):
+        run(X[i:i + 1])
+    sync()
+    elapsed = time.perf_counter() - start
+    model.train(was_training)
+    return 1000 * elapsed / len(X)
 
 
-def training_loop(mc, model,
-                  optimizer,
-                  X_train_t,
-                  n,
-                  batch_size,
-                  num_epochs,
-                  train_seqs,
-                  X_test_t,
-                  Y_test,
-                  test_accuracies,
-                  train_losses,
-                  accumulation_steps: int = 1):
-    """
-    Args:
-      accumulation_steps: number of batches to accumulate gradients over
-    """
-    
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device)
-
-    scaler = GradScaler()
-    N_train = X_train_t.size(0)
-    samples_seen = 0
-    step = 0
-    test_precision = 0
-    if next(model.parameters()).device.type == "cpu":
-        thres = 250 if model.name == "LSTM-PointerNetwork" else 500
-        test_precision = 25
-    else:
-        thres = 5000 if model.name == "LSTM-PointerNetwork" else 5000
-        test_precision = 100
-    try:
-        for epoch in range(1, num_epochs + 1):
-            model.train()
-            perm = torch.randperm(N_train, device=device)
-            epoch_loss = 0.0
-            optimizer.zero_grad()
-
-            for batch_idx in range(0, N_train, batch_size):
-                idx = perm[batch_idx:batch_idx + batch_size]
-                batch_X = X_train_t[idx].to(device)
-                batch_targets = convert_target_to_tensor([train_seqs[j] for j in idx.cpu().tolist()], n, device=device)
-
-                samples_seen += idx.size(0)
-                step += idx.size(0)
-
-                #forward + backward with mixed precision
-                with autocast():
-                    try:
-                        loss_batch  = model(batch_X, target_seq=batch_targets)
-                    except Exception as e:
-                        print(f"Exception in model forward: {e}")
-                        traceback.print_exc()
-                        raise  # Optionally re-raise to stop execution
-                    loss = loss_batch / accumulation_steps
-                scaler.scale(loss).backward()
-                epoch_loss += loss_batch.item() * idx.size(0)
-                # optimizer step every accumulation_steps
-                if ((batch_idx // batch_size + 1) % accumulation_steps == 0) or (batch_idx + batch_size >= N_train):
-                    scaler.step(optimizer)
-                    scaler.update()
-                    optimizer.zero_grad()
-
-                # periodic evaluation
-                if step >= thres:
-                    step = 0
-                    print(f"\n\nProcessed {samples_seen} samples; remaining in epoch: {N_train - batch_idx}")
-                    acc = evaluate(mc[:test_precision], model, X_test_t[:test_precision].to(device), Y_test[:test_precision], n)
-                    if acc is not None:
-                        test_accuracies.append(acc)
-                    train_losses.append(loss_batch.item())
-
-            avg_loss = epoch_loss / N_train
-            print(f"Epoch {epoch}/{num_epochs} — Avg Loss: {avg_loss:.4f}")
-
-    finally:
-        return samples_seen
-
-def plot_train_loss(train_losses, model_name, n, folder_path):
-    plot_path = folder_path + "/train_loss_plot.png"
-    loss_path = folder_path + "/train_loss.csv"
-    save_list_to_csv(train_losses, loss_path)
+def plot_history(history, title, path):
+    samples = [h["samples_seen"] for h in history]
+    fig, (ax_loss, ax_cut) = plt.subplots(1, 2, figsize=(11, 4))
+    ax_loss.plot(samples, [h["train_loss"] for h in history])
+    ax_loss.set(xlabel="Training samples seen", ylabel="Training loss")
+    ax_cut.plot(samples, [h["cut_ratio"] for h in history], label="cut / optimal")
+    ax_cut.plot(samples, [h["partition_accuracy"] for h in history], label="partition accuracy")
+    ax_cut.set(xlabel="Training samples seen", ylabel="Validation score")
+    ax_cut.legend()
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
 
 
-    plt.figure(figsize=(10, 5))
-    plot_data = downsample_to_n_points(train_losses, 50)
-    plt.plot(plot_data, label="Training Loss")
-    plt.xlabel("Batch")
-    plt.ylabel("Loss")
-    plt.title(f"Training Cross Entropy - Loss over Batches for {model_name}, n={n}")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(plot_path)
-    plt.close()
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
 
-def downsample_to_n_points(data, n_points=150):
-    def to_float(x):
-        if isinstance(x, torch.Tensor):
-            return float(x.cpu().item())
-        return float(x)
-    data = np.array([to_float(x) for x in data])
-    if len(data) <= n_points:
-        return data
-    bins = np.array_split(data, n_points)
-    return np.array([b.mean() for b in bins])
-
-def plot_test_acc(test_accuracies, model_name, n, folder_path):
-    plot_path = folder_path + "/testacc_plot.png"
-    csvPath = folder_path + "/testacc.csv"
-    save_list_to_csv(test_accuracies, csvPath)
-    plt.figure(figsize=(10, 5))
-    plot_data = downsample_to_n_points(test_accuracies, 50)
-    plt.plot(plot_data, label="Test Accuracy")
-    plt.xlabel("Epoch")
-    plt.ylabel("Value")
-    plt.title(f"Training Loss and Test Accuracy over Epochs for {model_name}, n={n}")
-    plt.ylim(0, 1)  # Set y-axis limits from 0 to 1
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(plot_path)
-    plt.close()
-
-
-def write_experiment_info_txt(
-    i, model, optimizer, batch_size, samples_seen, num_epochs, lr, n, train_file, 
-    test_file, test_acc, train_loss, duration, out_file="experiment_info.txt",
-    load=False, weights_path=None
-):
-    # Determine experiment number by counting existing experiment files
-    print(out_file)
-
-    with open(out_file, "w") as f:
-        f.write(f"========== Experiment {i} Information ==========\n")
-        f.write(f"\n\nNetwork Name: {getattr(model, 'name', type(model).__name__)}\n")
-        if load:
-            f.write(f"Model loaded from: {weights_path}\n\n")
-        f.write(f"Train cross-entropy loss: {train_loss:.2f}\n")
-        f.write(f"Test Accuracy: {test_acc*100:.2f}%\n")
-        f.write(f"Run Duration: {duration:.2f} seconds\n")
-
-        f.write(f"Samples seen: {samples_seen}\n\n")
-        f.write(f"embedding_dim: {model.embedding_dim}\n")
-        f.write(f"hidden_dim: {model.hidden_dim}\n\n")
-        f.write(f"Optimizer: {type(optimizer).__name__}\n")
-        f.write(f"Learning Rate: {lr}\n")
-        f.write(f"Batch Size: {batch_size}\n")
-        f.write(f"Epochs: {num_epochs}\n")
-        f.write(f"Input Dimension (n): {n}\n\n")
-        f.write(f"Train File: {train_file}\n")
-        f.write(f"Test File: {test_file}\n")
-        f.write(f"Device: {next(model.parameters()).device}\n")
-        f.write(f"Number of Parameters: {sum(p.numel() for p in model.parameters())}\n\n")
-        f.write(f"Network Architecture:\n{model}\n")
-    print(f"Experiment info written to {out_file}")   
-
-def save_list_to_csv(data_list, filename):
-    with open(filename, "w", newline="") as f:
-        writer = csv.writer(f)
-        for val in data_list:
-            writer.writerow([val])
 
 def main():
-    # from config import n
     parser = argparse.ArgumentParser(description="Train a network for Max-Cut")
-    parser.add_argument('--nbr_nodes', type=int, default=10, help='Number of nodes')
-    parser.add_argument('--model', type=str, default='lstm', choices=['lstm', 'transformer', 'gat'],
-                        help='Model type to use')
-    parser.add_argument('--rl', type=bool, help='Fine-tune with RL', default=False)
-    parser.add_argument('--graph_encoding', type=bool, help='Use graph encoding (GAT)', default=False)
-    parser.add_argument('--learning_rate', type=float, default=0.001, help='Learning rate')
-    args = parser.parse_args()
+    parser.add_argument("--nbr_nodes", type=int, default=10, help="Number of nodes")
+    parser.add_argument("--model", default="lstm", choices=sorted(MODELS), help="Model type to use")
+    parser.add_argument("--graph_encoding", type=str2bool, default=False, help="Use graph encoding (GAT)")
+    parser.add_argument("--learning_rate", type=float, default=0.001)
+    parser.add_argument("--epochs", type=int, default=1000)
+    parser.add_argument("--batch_size", type=int, default=20)
+    parser.add_argument("--embedding_dim", type=int, default=128)
+    parser.add_argument("--hidden_dim", type=int, default=256)
+    parser.add_argument("--eval_every", type=int, default=5000, help="Training samples between validations")
+    parser.add_argument("--val_graphs", type=int, default=200, help="Validation graphs used per validation")
+    parser.add_argument("--seed", type=int, default=0, help="Seed for weights and batch order")
+    parser.add_argument("--data_dir", default="data")
+    parser.add_argument("--out_dir", default="neural_network/experiments")
+    config = vars(parser.parse_args())
 
-    n = args.nbr_nodes
-    model_name = args.model
-    graph_encoding = args.graph_encoding
-    fine_tune_rl = args.rl
-    train_file    = f"data/train/train_n={n}.csv"
-    test_file     = f"data/test/test_n={n}.csv"
-    validation_file = f"data/validation/validation_n={n}.csv"
-    X_train, Y_train, n_train, _ = load_dataset(train_file)
-    X_test,  Y_test,  n_test, test_cuts  = load_dataset(test_file)
-    X_val,   Y_val,   n_val, eval_cuts  = load_dataset(validation_file)
-    load = False
-    embedding_dim = 128
-    hidden_dim    = 256
-    batch_size    = 20
-    num_epochs_sl = 1 * 10**3  # Supervised pretrain epochs
-    lr            = args.learning_rate
-    
-    weights_path = f"neural_network/experiments/{model_name}/nbr_12/weights.pth"
+    n = config["nbr_nodes"]
+    data = {split: load_dataset(Path(config["data_dir"]) / split / f"{split}_n={n}.csv")
+            for split in ("train", "validation", "test")}
+    for split, (X, _, _) in data.items():
+        if X.shape[1] != n:
+            raise ValueError(f"{split} graphs have {X.shape[1]} nodes, expected {n}")
 
-    i = 1
-    while os.path.exists(f"neural_network/experiments/nbr_{i}"):
-        i += 1
-    assert n_train == n_test, "Train/test node count mismatch"
-    n = n_train
-    folder_path = f"neural_network/experiments/nbr_{i}"
-    os.makedirs(folder_path, exist_ok=True)
-    out_file = f"{folder_path}/experiment_info.txt"
+    torch.manual_seed(config["seed"])
+    model = build_model(config).to(get_device())
+    optimizer = torch.optim.SGD(model.parameters(), lr=config["learning_rate"])
+    config["parameters"] = sum(p.numel() for p in model.parameters())
+    config["device"] = str(get_device())
 
-    train_seqs = build_target_sequences(Y_train, n)
+    run_dir = new_run_dir(config["out_dir"])
+    write_json(run_dir / "config.json", config)
+    print(f"Run directory: {run_dir}")
 
-    device   = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    X_train_t = torch.tensor(X_train, device=device)  # shape (N_train, n, n)
-    X_test_t  = torch.tensor(X_test,  device=device)  # shape (N_test,  n, n)
-    # Y_train_t = torch.tensor(Y_train, device=device)  # (N, n) 
-    Y_test_t  = torch.tensor(Y_test,  device=device)
-    X_eval_t = torch.tensor(X_val, device=device)
-    Y_eval_t = torch.tensor(Y_val, device=device)
-    test_accs = []
-    train_losses = []
-    if model_name == "lstm":
-        model = PointerNetwork(input_dim=n,
-                            embedding_dim=embedding_dim,
-                            hidden_dim=hidden_dim,
-                            graph_encoding=graph_encoding).to(device)
-    elif model_name == "transformer":
-        model = TransformerNetwork(input_dim=n,
-                            embedding_dim=embedding_dim,
-                            hidden_dim=hidden_dim,
-                            graph_encoding=graph_encoding).to(device)
-    optimizer = torch.optim.SGD(model.parameters(), lr=lr)
+    val_data = tuple(a[:config["val_graphs"]] for a in data["validation"])
+    history = []
+    start = time.perf_counter()
+    result = training_loop(model, optimizer, data["train"], val_data, config, run_dir, history)
+    result["train_seconds"] = time.perf_counter() - start
 
-    if load:
-        load_state = torch.load(weights_path, map_location="cpu")
-        model.load_state_dict(load_state)
-    samples_seen = 0
-    run_start = time.perf_counter()
-    try:
-        samples_seen = training_loop(
-            test_cuts, model, optimizer, X_train_t, n, batch_size, num_epochs_sl,
-            train_seqs, X_test_t, Y_test, test_accs, train_losses
-        )
-
-    except KeyboardInterrupt:
-        print("\n[Ctrl-C] KeyboardInterrupt caught – leaving training loop early …")
-    finally:
-        print("Training complete. Saving model state...")
-        try:
-            measure_inference_speed(model, X_eval_t[:1000], device)
-            measure_inference_speed(model, X_eval_t[:1000], device, compile_model=True)
-            #torch.save(model.state_dict(), "most_recent_weights.pth")
-            print("Model weights saved.")
-        except Exception as e:
-            print(f"Failed to save model weights: {e}")
-        test_acc = evaluate(eval_cuts, model, X_eval_t, Y_eval_t, n)
-        dur = time.perf_counter() - run_start
-        try:
-            # write_experiment_info_txt(
-            #     i, model, optimizer, batch_size, samples_seen, num_epochs_sl, lr, n, train_file, test_file,
-            #     test_acc, train_losses[-1] if train_losses else float('nan'), dur, out_file, load, 
-            #     weights_path=weights_path
-            # )
-            print("Experiment info saved.")
-        except Exception as e:
-            print(f"Failed to save experiment info: {e}")
-        try:
-            print("Plots saved.")
-        except Exception as e:
-            print(f"Failed to save plots: {e}")
+    model.load_state_dict(torch.load(run_dir / "weights.pth", weights_only=True))
+    result["test"] = score(model, *data["test"])
+    result["inference_ms_per_graph"] = measure_inference_speed(model, data["test"][0][:200])
+    result["history"] = history
+    write_json(run_dir / "metrics.json", result)
+    plot_history(history, f"{model.name}, n={n}", run_dir / "history.png")
+    print(f"Test cut/optimal {result['test']['cut_ratio']:.5f}, "
+          f"partition accuracy {result['test']['partition_accuracy']:.5f}, "
+          f"{result['inference_ms_per_graph']:.2f} ms per graph")
+    print(f"Saved weights, config, metrics and plot to {run_dir}")
 
 
 if __name__ == "__main__":
