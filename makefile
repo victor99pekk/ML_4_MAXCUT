@@ -31,12 +31,15 @@ gen_data:
 # make gen_data graph_type=fs nbr_nodes=40 args="--exact_seconds 20"
 	uv run python $(ROOT_DIR)/data/gen_maxcut_data.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --data_type $(data_type) --nbr_graphs $(nbr_graphs) --seed $(seed) --workers $(workers) $(args)
 
+# make train model=transformer graph_encoding=True nbr_nodes=70
+# make train model=gnn nbr_nodes=140
 .PHONY: train
 train:
 	uv run python $(ROOT_DIR)/neural_network/train_network.py --nbr_nodes $(nbr_nodes) --graph_type $(graph_type) --model $(model) --graph_encoding $(graph_encoding) --learning_rate $(learning_rate) --epochs $(epochs) --seed $(seed) $(args)
 
 # Evaluates the latest saved run with this model and number of nodes.
 # Test it on another family with args="--graph_type karloff"
+# gnn: other sizes and several tries with args="--test_nodes 140 --tries 100"
 .PHONY: evaluate
 evaluate:
 	uv run python $(ROOT_DIR)/neural_network/evaluate_model.py --nbr_nodes $(nbr_nodes) --model $(model) --split $(split) --compile_model $(compile_model) $(args)

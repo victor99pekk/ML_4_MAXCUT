@@ -41,6 +41,21 @@ make test
 
 "One row" splits the nodes by their weight to node 0 only, so a value near 1 means that the family leaks its answer. The labels of `random_dense` and `fs` come from tabu search, so 1.000 there means "best known", not optimal. Averages per try, the share of solved graphs and times are in [results/baselines](results/baselines/).
 
+### Models
+Choose one with `make train model=...`. With the default sizes each has about 1.1 million parameters at n = 140.
+
+| Model | Trained on | Graph sizes | Output |
+|---|---|---|---|
+| `lstm` | planted or best known partitions | the training size only | nodes of set 1, one at a time |
+| `transformer` | planted or best known partitions | the training size only | nodes of set 1, one at a time |
+| `transformer graph_encoding=True` | same | same | same, after graph attention reweights the edges: `Q_ij = A_ij * alpha_ij` |
+| `gnn` | cut value, no labels needed | any | a side for every node, a new random try on every call |
+
+Training uses Adam with gradient clipping. It lowers the learning rate when the validation cut ratio stalls, and stops after 20 validations without a better one (`args="--patience 20"`). `make evaluate` also reports the cut after 1-flip local search. A trained GNN can be tested on other sizes and with several tries per graph:
+```bash
+make evaluate model=gnn nbr_nodes=70 args="--test_nodes 140 --tries 100"
+```
+
 Each training run saves its best weights, settings, metrics and a plot in `neural_network/experiments/nbr_<i>/`.
 
 ### Other links in repo
