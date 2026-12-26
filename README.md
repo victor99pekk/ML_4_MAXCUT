@@ -7,6 +7,19 @@ In this study I __(i)__ explored ways of generating training with planted soluti
 `run_on_gpu.ipynb` provides an easy tutorial how you can generate data and train the models used in this project. This can be done on either GPUs (free via opening this the notebook in google colba) with cuda, or on a cpu.\
 __link__: [run_on_gpu.ipynb](run_on_gpu.ipynb)
 
+### Setup
+Install [uv](https://docs.astral.sh/uv/), then run from the repository root:
+```bash
+make setup
+make gen_data data_type=train nbr_nodes=10 nbr_graphs=10000
+make gen_data data_type=validation nbr_nodes=10
+make gen_data data_type=test nbr_nodes=10
+make train model=transformer nbr_nodes=10 epochs=5
+make evaluate model=transformer nbr_nodes=10
+make test
+```
+Each training run saves its best weights, settings, metrics and a plot in `neural_network/experiments/nbr_<i>/`.
+
 ### Other links in repo
 `(i)`     [data generation](data/gen_maxcut_data.py)\
 `(ii)`    [Neural models](neural_network/models/)\
