@@ -1,0 +1,173 @@
+{
+  "samples_seen": 140672,
+  "completed": true,
+  "stopped_early": true,
+  "best_val_cut_ratio": 0.540078304892324,
+  "train_seconds": 132.08163383400006,
+  "test": {
+    "cut_ratio": 0.5477036171120062,
+    "cut_ratio_1_flip": 0.9316947937566159,
+    "tries": 1,
+    "partition_accuracy": 0.6259761937459309,
+    "one_sided": 0.0,
+    "graphs": 300,
+    "certified": 1.0
+  },
+  "inference_ms_per_graph": 233.91807596500257,
+  "history": [
+    {
+      "samples_seen": 10048,
+      "learning_rate": 0.001,
+      "train_loss": 3.975520527286894,
+      "cut_ratio": 0.50983339853216,
+      "tries": 1,
+      "partition_accuracy": 0.6249524180094401,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 20096,
+      "learning_rate": 0.001,
+      "train_loss": 3.1068401974477586,
+      "cut_ratio": 0.540078304892324,
+      "tries": 1,
+      "partition_accuracy": 0.626523806254069,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 30144,
+      "learning_rate": 0.001,
+      "train_loss": 2.9173583392125026,
+      "cut_ratio": 0.527841055533204,
+      "tries": 1,
+      "partition_accuracy": 0.6267857424418132,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 40192,
+      "learning_rate": 0.001,
+      "train_loss": 2.837893369091544,
+      "cut_ratio": 0.5203397148028301,
+      "tries": 1,
+      "partition_accuracy": 0.6241190338134766,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 50240,
+      "learning_rate": 0.001,
+      "train_loss": 2.791045264833292,
+      "cut_ratio": 0.5273029650489123,
+      "tries": 1,
+      "partition_accuracy": 0.625952377319336,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 60288,
+      "learning_rate": 0.001,
+      "train_loss": 2.791344536337883,
+      "cut_ratio": 0.5341764262560315,
+      "tries": 1,
+      "partition_accuracy": 0.625428581237793,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 70336,
+      "learning_rate": 0.0003,
+      "train_loss": 2.6725482864744343,
+      "cut_ratio": 0.5309778617955387,
+      "tries": 1,
+      "partition_accuracy": 0.6252143096923828,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 80384,
+      "learning_rate": 0.0003,
+      "train_loss": 2.649825190282931,
+      "cut_ratio": 0.5318910835962918,
+      "tries": 1,
+      "partition_accuracy": 0.6248571395874023,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 90432,
+      "learning_rate": 0.0003,
+      "train_loss": 2.633912092561175,
+      "cut_ratio": 0.5287925775768767,
+      "tries": 1,
+      "partition_accuracy": 0.6249285697937011,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 100480,
+      "learning_rate": 0.0003,
+      "train_loss": 2.6294399522672034,
+      "cut_ratio": 0.5321331838990325,
+      "tries": 1,
+      "partition_accuracy": 0.6253333536783854,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 110528,
+      "learning_rate": 8.999999999999999e-05,
+      "train_loss": 2.5990305159501967,
+      "cut_ratio": 0.5324809323328279,
+      "tries": 1,
+      "partition_accuracy": 0.6259047444661459,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 120576,
+      "learning_rate": 8.999999999999999e-05,
+      "train_loss": 2.593675637700755,
+      "cut_ratio": 0.5327390434128975,
+      "tries": 1,
+      "partition_accuracy": 0.6249523480733236,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 130624,
+      "learning_rate": 8.999999999999999e-05,
+      "train_loss": 2.5894084477880197,
+      "cut_ratio": 0.529397245018232,
+      "tries": 1,
+      "partition_accuracy": 0.6256190490722656,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    {
+      "samples_seen": 140672,
+      "learning_rate": 8.999999999999999e-05,
+      "train_loss": 2.589007019237348,
+      "cut_ratio": 0.5270803601910553,
+      "tries": 1,
+      "partition_accuracy": 0.6252619425455729,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    }
+  ]
+}

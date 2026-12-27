@@ -1,0 +1,58 @@
+{
+  "nbr_nodes": 140,
+  "graph_type": "random_dense",
+  "model": "transformer",
+  "graph_encoding": true,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "patience": 12,
+  "batch_size": 64,
+  "hidden_dim": 104,
+  "eval_every": 10000,
+  "val_graphs": 300,
+  "seed": 0,
+  "data_dir": "data/experiments",
+  "data": {
+    "train": {
+      "nbr_nodes": 140,
+      "data_type": "train",
+      "nbr_graphs": 40000,
+      "seed": 0,
+      "graph_type": "random_dense",
+      "nbr_planted": 70,
+      "dim": 3,
+      "starts": 20,
+      "steps": 1000,
+      "exact_seconds": 0.0,
+      "workers": 2
+    },
+    "validation": {
+      "nbr_nodes": 140,
+      "data_type": "validation",
+      "nbr_graphs": 300,
+      "seed": 0,
+      "graph_type": "random_dense",
+      "nbr_planted": 70,
+      "dim": 3,
+      "starts": 20,
+      "steps": 2000,
+      "exact_seconds": 0.0,
+      "workers": 2
+    },
+    "test": {
+      "nbr_nodes": 140,
+      "data_type": "test",
+      "nbr_graphs": 300,
+      "seed": 0,
+      "graph_type": "random_dense",
+      "nbr_planted": 70,
+      "dim": 3,
+      "starts": 20,
+      "steps": 2000,
+      "exact_seconds": 0.0,
+      "workers": 2
+    }
+  },
+  "parameters": 1108952,
+  "device": "cuda"
+}

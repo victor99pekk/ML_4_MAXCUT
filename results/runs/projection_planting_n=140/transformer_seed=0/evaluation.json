@@ -1,0 +1,40 @@
+{
+  "test": {
+    "cut_ratio": 0.5426385467864361,
+    "cut_ratio_1_flip": 0.9309102432775979,
+    "tries": 1,
+    "partition_accuracy": 0.6260714340209961,
+    "one_sided": 0.0,
+    "graphs": 300,
+    "certified": 1.0
+  },
+  "transfer": {
+    "random_dense_n=140": {
+      "cut_ratio": 0.26372571900481273,
+      "cut_ratio_1_flip": 0.9924948477526067,
+      "tries": 1,
+      "partition_accuracy": 0.5189285659790039,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 0.0
+    },
+    "karloff_n=140": {
+      "cut_ratio": 0.648025550032975,
+      "cut_ratio_1_flip": 0.9705714286467932,
+      "tries": 1,
+      "partition_accuracy": 0.6033571434020996,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 1.0
+    },
+    "fs_n=140": {
+      "cut_ratio": 0.49216022925184355,
+      "cut_ratio_1_flip": 0.9808767400783113,
+      "tries": 1,
+      "partition_accuracy": 0.5810713704427083,
+      "one_sided": 0.0,
+      "graphs": 300,
+      "certified": 0.0
+    }
+  }
+}
