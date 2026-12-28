@@ -1,0 +1,68 @@
+{
+  "dataset": {
+    "nbr_nodes": 20,
+    "data_type": "test",
+    "nbr_graphs": 300,
+    "seed": 0,
+    "graph_type": "fs",
+    "nbr_planted": 10,
+    "dim": 3,
+    "starts": 20,
+    "steps": 2000,
+    "exact_seconds": 0.0,
+    "workers": 1
+  },
+  "settings": {
+    "tries": 1000,
+    "tabu_starts": 20,
+    "tabu_steps": 10000,
+    "seed": 0
+  },
+  "graphs": 300,
+  "certified": 0.0,
+  "sdp_bound_ratio": 1.0109665016201919,
+  "methods": {
+    "random": {
+      "tries": 1000,
+      "cut_ratio_average": 0.5129225604815372,
+      "cut_ratio_best": 0.8547285565458965,
+      "solved": 0.03,
+      "ms_per_graph": 0.2041701931739226
+    },
+    "one_row": {
+      "tries": 1,
+      "cut_ratio_average": 0.6768144461164487,
+      "cut_ratio_best": 0.6768144461164487,
+      "solved": 0.0,
+      "ms_per_graph": 0.0343668165927132
+    },
+    "1_flip": {
+      "tries": 1000,
+      "cut_ratio_average": 0.9447054057182545,
+      "cut_ratio_best": 1.0,
+      "solved": 1.0,
+      "ms_per_graph": 1.3261963832580173
+    },
+    "tabu": {
+      "tries": 20,
+      "cut_ratio_average": 0.998182660030096,
+      "cut_ratio_best": 1.0,
+      "solved": 1.0,
+      "ms_per_graph": 245.06095066618096
+    },
+    "gw": {
+      "tries": 1000,
+      "cut_ratio_average": 0.9832119458270634,
+      "cut_ratio_best": 1.0,
+      "solved": 1.0,
+      "ms_per_graph": 8.491275533742737
+    },
+    "gw_1_flip": {
+      "tries": 1000,
+      "cut_ratio_average": 0.9917650190994328,
+      "cut_ratio_best": 1.0,
+      "solved": 1.0,
+      "ms_per_graph": 8.792514734668657
+    }
+  }
+}

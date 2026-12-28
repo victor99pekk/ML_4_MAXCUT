@@ -2,7 +2,7 @@
   "dataset": {
     "nbr_nodes": 140,
     "data_type": "test",
-    "nbr_graphs": 200,
+    "nbr_graphs": 300,
     "seed": 0,
     "graph_type": "projection_planting",
     "nbr_planted": 70,
@@ -10,7 +10,7 @@
     "starts": 20,
     "steps": 2000,
     "exact_seconds": 0.0,
-    "workers": 5
+    "workers": 1
   },
   "settings": {
     "tries": 1000,
@@ -18,51 +18,51 @@
     "tabu_steps": 10000,
     "seed": 0
   },
-  "graphs": 100,
+  "graphs": 300,
   "certified": 1.0,
-  "sdp_bound_ratio": 1.000001695858403,
+  "sdp_bound_ratio": 1.0000013781230903,
   "methods": {
     "random": {
       "tries": 1000,
-      "cut_ratio_average": 0.3458127724358711,
-      "cut_ratio_best": 0.5901715487503228,
+      "cut_ratio_average": 0.34046447345869413,
+      "cut_ratio_best": 0.588463227477584,
       "solved": 0.0,
-      "ms_per_graph": 1.3455757990595885
+      "ms_per_graph": 2.1747257092890018
     },
     "one_row": {
       "tries": 1,
-      "cut_ratio_average": 0.48303948908079775,
-      "cut_ratio_best": 0.48303948908079775,
+      "cut_ratio_average": 0.48182575273992,
+      "cut_ratio_best": 0.48182575273992,
       "solved": 0.0,
-      "ms_per_graph": 0.33626620861468837
+      "ms_per_graph": 0.48591193354999024
     },
     "1_flip": {
       "tries": 1000,
-      "cut_ratio_average": 0.9336327388297713,
-      "cut_ratio_best": 0.9576558650802388,
+      "cut_ratio_average": 0.9331211879706484,
+      "cut_ratio_best": 0.9574958668579022,
       "solved": 0.0,
-      "ms_per_graph": 33.19275625020964
+      "ms_per_graph": 54.62298903032206
     },
     "tabu": {
       "tries": 20,
-      "cut_ratio_average": 0.9600679167328692,
-      "cut_ratio_best": 0.9646598224696623,
+      "cut_ratio_average": 0.9597303079067475,
+      "cut_ratio_best": 0.9641983922486923,
       "solved": 0.0,
-      "ms_per_graph": 328.6820091085974
+      "ms_per_graph": 567.0979024642535
     },
     "gw": {
       "tries": 1000,
-      "cut_ratio_average": 0.7642327758508539,
-      "cut_ratio_best": 0.8620435894362606,
+      "cut_ratio_average": 0.7625455259743332,
+      "cut_ratio_best": 0.8611441208566244,
       "solved": 0.0,
-      "ms_per_graph": 255.3079674715991
+      "ms_per_graph": 391.6380862393029
     },
     "gw_1_flip": {
       "tries": 1000,
-      "cut_ratio_average": 0.9337846131858745,
-      "cut_ratio_best": 0.9581281538589119,
+      "cut_ratio_average": 0.9332385942122184,
+      "cut_ratio_best": 0.9577529460215617,
       "solved": 0.0,
-      "ms_per_graph": 277.3844450118486
+      "ms_per_graph": 423.756982893683
     }
   }
 }
